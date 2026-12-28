@@ -705,13 +705,69 @@ function runContentVm({ autoReject, buttons = [], bannerNodes = [] }) {
     throw new Error(`unexpected ${name}`);
   };
 
+  class TextNode {
+    constructor(data) {
+      this.nodeType = 3;
+      this.data = data;
+      this.parentNode = null;
+    }
+    get textContent() {
+      return this.data;
+    }
+  }
+
   function makeElement(label, isButton = true) {
     const el = {
+      nodeType: 1,
+      localName: isButton ? "button" : "div",
+      tagName: isButton ? "BUTTON" : "DIV",
+      attrs: new Map(),
+      childNodes: [],
+      parentNode: null,
+      shadowRoot: null,
+      computedStyle: {
+        display: "block",
+        visibility: "visible",
+        opacity: "1",
+        position: "static",
+      },
+      disabled: false,
+      inert: false,
+      hidden: false,
+      form: null,
       innerText: isButton ? label : "",
       textContent: isButton ? label : "",
       value: "",
-      disabled: false,
+      getAttribute(name) {
+        const key = name.toLowerCase();
+        return this.attrs.has(key) ? this.attrs.get(key) : null;
+      },
+      hasAttribute(name) {
+        return this.attrs.has(name.toLowerCase());
+      },
+      matches() {
+        return false;
+      },
+      querySelector() {
+        return null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+      getRootNode() {
+        let node = this;
+        while (node.parentNode) node = node.parentNode;
+        return node;
+      },
       getClientRects: () => [{ width: 10, height: 10 }],
+      getBoundingClientRect: () => ({
+        width: 10,
+        height: 10,
+        top: 10,
+        left: 10,
+        right: 20,
+        bottom: 20,
+      }),
       click() {
         if (!isButton) throw new Error("unexpected click on non-button");
         clicked.push(label);
@@ -732,18 +788,55 @@ function runContentVm({ autoReject, buttons = [], bannerNodes = [] }) {
     return el;
   }
 
-  const buttonEls = buttons.map((label) => makeElement(label, true));
-  const bannerEls = bannerNodes.map((label) => makeElement(label, false));
+  function append(parent, child) {
+    child.parentNode = parent;
+    parent.childNodes.push(child);
+    return child;
+  }
+
+  const allButtons = [];
+  const panel = makeElement("panel", false);
+  panel.attrs.set("role", "dialog");
+  const copyParagraph = makeElement("copy", false);
+  copyParagraph.localName = "p";
+  append(copyParagraph, new TextNode("We use cookies"));
+  append(panel, copyParagraph);
+  const accept = makeElement("Accept all", true);
+  append(panel, accept);
+  allButtons.push(accept);
+
+  function addButton(label) {
+    const button = makeElement(label, true);
+    append(panel, button);
+    allButtons.push(button);
+    return button;
+  }
+  for (const label of buttons) addButton(label);
+
+  const bannerEls = bannerNodes.map((label) => {
+    const node = makeElement(label, false);
+    node.localName = "div";
+    node.attrs.set("class", "cmplz-cookiebanner");
+    return node;
+  });
+
   const doc = {
+    nodeType: 9,
+    parentNode: null,
+    baseURI: "https://privacy.test/page",
+    URL: "https://privacy.test/page",
     documentElement: { style: { removeProperty() {} } },
     body: { style: { removeProperty() {} } },
     querySelector() {
       return null;
     },
     querySelectorAll(sel) {
-      if (sel === "*") return [];
-      if (sel.includes("button")) return buttonEls;
-      return bannerEls;
+      if (sel === "button, input, a, [role='button']") return allButtons;
+      if (sel === ".cmplz-cookiebanner") return bannerEls;
+      return [];
+    },
+    getElementById() {
+      return null;
     },
     get location() {
       throw new Error("unexpected document.location");
@@ -758,7 +851,8 @@ function runContentVm({ autoReject, buttons = [], bannerNodes = [] }) {
   };
   const context = {
     document: doc,
-    getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+    getComputedStyle: (el) =>
+      el?.computedStyle || { visibility: "visible", display: "block" },
     MutationObserver: class {
       constructor(cb) {
         mutationCb = cb;
@@ -833,7 +927,7 @@ function runContentVm({ autoReject, buttons = [], bannerNodes = [] }) {
       hasTimeout: Boolean(timeoutCb),
     }),
     addButton(label) {
-      buttonEls.push(makeElement(label, true));
+      addButton(label);
     },
   };
 }

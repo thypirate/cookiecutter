@@ -1,7 +1,5 @@
-// Runs the REAL src/content.js (a plain IIFE, not a module) inside a tiny DOM
-// shim to prove the auto-reject behaviour:
-//   • it clicks a known CMP "Reject all" button, and
-//   • when falling back to text, it clicks "Reject all" but NEVER "Accept all".
+// Runs the REAL src/content.js (a plain IIFE, not a module) inside a small DOM
+// model with parents, selectors, styles, shadow roots, frames and click counts.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -13,51 +11,377 @@ const SRC = readFileSync(
   "utf8"
 );
 
-// A fake clickable element.
-function el(text, { id = "", disabled = false, visible = true } = {}) {
-  return {
-    id,
-    disabled,
-    innerText: text,
-    textContent: text,
-    value: "",
-    clicked: false,
-    _visible: visible,
-    getClientRects: () => (visible ? [{ width: 10, height: 10 }] : []),
-    click() {
-      this.clicked = true;
-    },
-    style: { setProperty() {}, removeProperty() {} },
-    shadowRoot: null,
-  };
+// ── Tiny DOM model ──────────────────────────────────────────────────────────
+class FakeNode {
+  constructor(nodeType) {
+    this.nodeType = nodeType;
+    this.parentNode = null;
+    this.childNodes = [];
+  }
+  appendChild(child) {
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  get textContent() {
+    let out = "";
+    for (const child of this.childNodes) out += child.textContent || "";
+    return out;
+  }
 }
 
-// Build a document whose querySelector resolves the given id→element map, and
-// whose querySelectorAll returns the button list for the content script's
-// button selector (and [] for the shadow-DOM "*" walk).
-function makeDocument({ byId = {}, buttons = [] }) {
-  const doc = {
-    documentElement: { style: { removeProperty() {} } },
-    body: { style: { removeProperty() {} } },
-    querySelector(sel) {
-      if (sel.startsWith("#")) return byId[sel.slice(1)] ?? null;
-      return null; // no class/attr CMP button present in these fixtures
-    },
-    querySelectorAll(sel) {
-      if (sel === "*") return []; // no shadow hosts
-      if (sel.includes("button")) return buttons;
+class TextNode extends FakeNode {
+  constructor(data) {
+    super(3);
+    this.data = data;
+  }
+  get textContent() {
+    return this.data;
+  }
+}
+
+class ShadowRoot extends FakeNode {
+  constructor(host) {
+    super(11);
+    this.host = host;
+    this.parentNode = null;
+  }
+  getRootNode() {
+    return this;
+  }
+  querySelectorAll(sel) {
+    return descendants(this).filter((el) => matchesSelector(el, sel));
+  }
+  querySelector(sel) {
+    return this.querySelectorAll(sel)[0] ?? null;
+  }
+  getElementById(id) {
+    return descendants(this).find((el) => el.getAttribute("id") === id) ?? null;
+  }
+}
+
+class FakeElement extends FakeNode {
+  constructor(tag, options = {}) {
+    super(1);
+    this.localName = tag.toLowerCase();
+    this.tagName = tag.toUpperCase();
+    this.attrs = new Map();
+    this.computedStyle = {
+      display: "block",
+      visibility: "visible",
+      opacity: "1",
+      position: "static",
+      ...(options.style || {}),
+    };
+    this.style = {
+      setProperty() {},
+      removeProperty() {},
+    };
+    this.value = options.value ?? "";
+    this.disabled = false;
+    this.inert = false;
+    this.hidden = false;
+    this.shadowRoot = null;
+    this.clickCount = 0;
+    this.onClick = options.onClick ?? null;
+    this.rect = {
+      width: 100,
+      height: 30,
+      top: 10,
+      left: 10,
+      right: 110,
+      bottom: 40,
+      ...(options.rect || {}),
+    };
+    this._rects = options.rects ?? null;
+    if (options.id !== undefined) this.setAttribute("id", options.id);
+    if (options.className !== undefined) {
+      this.setAttribute("class", options.className);
+    }
+    if (options.attrs) {
+      for (const [name, value] of Object.entries(options.attrs)) {
+        this.setAttribute(name, value);
+      }
+    }
+    if (options.disabled) this.setAttribute("disabled", "");
+    if (options.hidden) this.setAttribute("hidden", "");
+    if (options.inert) this.setAttribute("inert", "");
+    if (options.value === undefined && this.attrs.has("value")) {
+      this.value = this.attrs.get("value");
+    }
+  }
+  setAttribute(name, value) {
+    const key = name.toLowerCase();
+    this.attrs.set(key, String(value));
+    if (key === "disabled") this.disabled = true;
+    if (key === "hidden") this.hidden = true;
+    if (key === "inert") this.inert = true;
+  }
+  getAttribute(name) {
+    const key = name.toLowerCase();
+    return this.attrs.has(key) ? this.attrs.get(key) : null;
+  }
+  hasAttribute(name) {
+    return this.attrs.has(name.toLowerCase());
+  }
+  matches(sel) {
+    return matchesSelector(this, sel);
+  }
+  querySelectorAll(sel) {
+    return descendants(this).filter((el) => matchesSelector(el, sel));
+  }
+  querySelector(sel) {
+    return this.querySelectorAll(sel)[0] ?? null;
+  }
+  getRootNode() {
+    let node = this;
+    while (node.parentNode) node = node.parentNode;
+    return node;
+  }
+  attachShadow() {
+    const root = new ShadowRoot(this);
+    this.shadowRoot = root;
+    return root;
+  }
+  getClientRects() {
+    const s = this.computedStyle;
+    if (
+      s.display === "none" ||
+      s.visibility === "hidden" ||
+      s.visibility === "collapse" ||
+      this.hidden ||
+      this.inert
+    ) {
       return [];
-    },
-  };
-  return doc;
+    }
+    if (this._rects) return this._rects;
+    return [this.rect];
+  }
+  getBoundingClientRect() {
+    if (this._rects) {
+      return (
+        this._rects[0] || {
+          width: 0,
+          height: 0,
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+        }
+      );
+    }
+    return this.rect;
+  }
+  get innerText() {
+    return visibleText(this);
+  }
+  click() {
+    this.clickCount++;
+    if (this.onClick) this.onClick(this);
+  }
+  get form() {
+    if (this.hasAttribute("form")) return {};
+    let node = this.parentNode;
+    while (node) {
+      if (node.nodeType === 1 && node.localName === "form") return node;
+      node = node.parentNode;
+    }
+    return null;
+  }
 }
 
-// Execute content.js against a fixture; returns when its synchronous initial
-// attempt() has run.
-function runContentScript(doc) {
+class FakeDocument extends FakeNode {
+  constructor({
+    headChildren = [],
+    bodyChildren = [],
+    url = "https://local.test/page",
+    baseURI = null,
+    width = 1024,
+    height = 768,
+  } = {}) {
+    super(9);
+    this.URL = url;
+    this.baseURI = baseURI ?? url;
+    this.documentElement = new FakeElement("html");
+    this.documentElement.clientWidth = width;
+    this.documentElement.clientHeight = height;
+    this.head = new FakeElement("head");
+    this.body = new FakeElement("body");
+    this.documentElement.appendChild(this.head);
+    this.documentElement.appendChild(this.body);
+    this.appendChild(this.documentElement);
+    for (const child of headChildren) this.head.appendChild(child);
+    for (const child of bodyChildren) this.body.appendChild(child);
+  }
+  querySelectorAll(sel) {
+    return descendants(this).filter((el) => matchesSelector(el, sel));
+  }
+  querySelector(sel) {
+    return this.querySelectorAll(sel)[0] ?? null;
+  }
+  getElementById(id) {
+    return descendants(this).find((el) => el.getAttribute("id") === id) ?? null;
+  }
+}
+
+function descendants(root) {
+  const out = [];
+  const walk = (node) => {
+    for (const child of node.childNodes || []) {
+      if (child.nodeType === 1) {
+        out.push(child);
+        walk(child);
+      }
+    }
+  };
+  walk(root);
+  return out;
+}
+
+function matchesSelector(el, selector) {
+  if (!el || el.nodeType !== 1) return false;
+  for (const raw of selector.split(",")) {
+    const part = raw.trim();
+    if (!part) continue;
+    const tokens = part.split(/\s+/);
+    if (!matchesSimple(el, tokens[tokens.length - 1])) continue;
+    let node = el.parentNode;
+    let idx = tokens.length - 2;
+    while (idx >= 0 && node) {
+      if (node.nodeType === 1 && matchesSimple(node, tokens[idx])) idx--;
+      node = node.parentNode;
+    }
+    if (idx < 0) return true;
+  }
+  return false;
+}
+
+function matchesSimple(el, token) {
+  let rest = token.trim();
+  if (!rest) return false;
+  const tagMatch = rest.match(/^([a-zA-Z][\w-]*|\*)/);
+  if (tagMatch) {
+    if (
+      tagMatch[1] !== "*" &&
+      el.localName !== tagMatch[1].toLowerCase()
+    ) {
+      return false;
+    }
+    rest = rest.slice(tagMatch[0].length);
+  }
+  while (rest.length) {
+    if (rest[0] === "#") {
+      const m = rest.match(/^#([\w-]+)/);
+      if (!m || el.getAttribute("id") !== m[1]) return false;
+      rest = rest.slice(m[0].length);
+    } else if (rest[0] === ".") {
+      const m = rest.match(/^\.([\w-]+)/);
+      if (!m) return false;
+      const classes = (el.getAttribute("class") || "").split(/\s+/);
+      if (!classes.includes(m[1])) return false;
+      rest = rest.slice(m[0].length);
+    } else if (rest[0] === "[") {
+      const m = rest.match(
+        /^\[([\w-]+)(?:(\^=|\*=|=)\s*(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/
+      );
+      if (!m) return false;
+      const name = m[1];
+      const op = m[2];
+      const expected =
+        m[3] ?? m[4] ?? (m[5] !== undefined ? m[5].trim() : null);
+      if (op === undefined) {
+        if (!el.hasAttribute(name)) return false;
+      } else {
+        if (!el.hasAttribute(name)) return false;
+        const actual = el.getAttribute(name);
+        if (op === "=" && actual !== expected) return false;
+        if (op === "^=" && !actual.startsWith(expected)) return false;
+        if (op === "*=" && !actual.includes(expected)) return false;
+      }
+      rest = rest.slice(m[0].length);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function renderVisibleText(el) {
+  let out = "";
+  for (const child of el.childNodes || []) {
+    if (child.nodeType === 3) {
+      out += child.data;
+      continue;
+    }
+    if (child.nodeType !== 1) continue;
+    if (
+      child.hidden ||
+      child.inert ||
+      child.computedStyle.display === "none" ||
+      child.computedStyle.visibility === "hidden" ||
+      child.computedStyle.visibility === "collapse" ||
+      parseFloat(child.computedStyle.opacity) <= 0 ||
+      ["script", "style", "noscript", "template"].includes(child.localName)
+    ) {
+      continue;
+    }
+    out += renderVisibleText(child);
+  }
+  return out;
+}
+
+function visibleText(el) {
+  return renderVisibleText(el);
+}
+
+function h(tag, options = {}, ...children) {
+  const el = new FakeElement(tag, options);
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    if (typeof child === "string" || typeof child === "number") {
+      el.appendChild(new TextNode(String(child)));
+    } else {
+      el.appendChild(child);
+    }
+  }
+  return el;
+}
+
+function makeDocument(opts = {}) {
+  return new FakeDocument(opts);
+}
+
+function allElements(doc) {
+  const out = [];
+  const walk = (node) => {
+    if (node.nodeType === 1) {
+      out.push(node);
+      if (node.shadowRoot) walk(node.shadowRoot);
+    }
+    for (const child of node.childNodes || []) walk(child);
+  };
+  walk(doc);
+  return out;
+}
+
+function totalClicks(doc) {
+  return allElements(doc).reduce((sum, el) => sum + el.clickCount, 0);
+}
+
+function runContentScript(doc, { autoReject = true, styleTracker = null } = {}) {
   const context = {
     document: doc,
-    getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+    getComputedStyle: (el) => {
+      if (styleTracker) styleTracker.push(el);
+      return (
+        el?.computedStyle || {
+          display: "block",
+          visibility: "visible",
+          opacity: "1",
+          position: "static",
+        }
+      );
+    },
     MutationObserver: class {
       observe() {}
       disconnect() {}
@@ -69,60 +393,1491 @@ function runContentScript(doc) {
     console,
     chrome: {
       storage: {
-        local: { get: (_k, cb) => cb({ autoReject: true }) },
+        local: { get: (_k, cb) => cb({ autoReject }) },
       },
     },
   };
   context.globalThis = context;
+  context.window = context;
   context.__CG_EASYLIST_HIDE = [];
   vm.createContext(context);
   vm.runInContext(SRC, context);
+  return doc;
 }
 
-test("clicks a known CMP 'Reject all' button (OneTrust)", () => {
-  const reject = el("Reject All", { id: "onetrust-reject-all-handler" });
-  const accept = el("Accept All", { id: "onetrust-accept-btn-handler" });
-  const doc = makeDocument({
-    byId: {
-      "onetrust-reject-all-handler": reject,
-      "onetrust-accept-btn-handler": accept,
+// ── Fixture helpers ──────────────────────────────────────────────────────────
+const VENDORS = [
+  {
+    name: "OneTrust",
+    buttons: ["#onetrust-reject-all-handler", ".ot-pc-refuse-all-handler"],
+    containers: ["#onetrust-consent-sdk"],
+  },
+  {
+    name: "Cookiebot",
+    buttons: [
+      "#CybotCookiebotDialogBodyButtonDecline",
+      "#CybotCookiebotDialogBodyLevelButtonLevelOptinDeclineAll",
+    ],
+    containers: ["#CybotCookiebotDialog"],
+  },
+  {
+    name: "Usercentrics",
+    buttons: ["[data-testid='uc-deny-all-button']"],
+    containers: ["#usercentrics-root"],
+  },
+  {
+    name: "Didomi",
+    buttons: [
+      "#didomi-notice-disagree-button",
+      ".didomi-continue-without-agreeing",
+    ],
+    containers: ["#didomi-host"],
+  },
+  {
+    name: "CookieYes",
+    buttons: [".cky-btn-reject", "[data-cky-tag='reject-button']"],
+    containers: [".cky-consent-container", ".cky-modal"],
+  },
+  {
+    name: "Osano",
+    buttons: [".osano-cm-denyAll", ".osano-cm-button--type_denyAll"],
+    containers: [".osano-cm-window"],
+  },
+  {
+    name: "TrustArc",
+    buttons: ["#truste-consent-required"],
+    containers: ["#truste-consent-track"],
+  },
+  {
+    name: "Complianz",
+    buttons: [".cmplz-deny"],
+    containers: [".cmplz-cookiebanner"],
+  },
+  {
+    name: "Cookie Information",
+    buttons: ["#declineButton"],
+    containers: [".coi-banner__wrapper"],
+  },
+];
+
+const STRICT_LABELS = [
+  "Reject all",
+  "Reject all cookies",
+  "Reject non-essential",
+  "Reject optional",
+  "Decline all",
+  "Decline",
+  "I decline",
+  "Deny all",
+  "Refuse all",
+  "Only necessary",
+  "Only essential",
+  "Necessary only",
+  "Necessary cookies only",
+  "Do not consent",
+];
+
+const VENDOR_LABELS = [
+  ...STRICT_LABELS,
+  "Reject",
+  "Deny",
+  "Disagree",
+  "Disagree and close",
+  "Continue without agreeing",
+  "Continue without accepting",
+  "Use necessary cookies only",
+  "Rejeitar",
+  "Rejeitar tudo",
+  "Rejeitar todos",
+  "Recusar",
+  "Recusar tudo",
+  "Continuar sem aceitar",
+  "Rechazar",
+  "Rechazar todo",
+  "Rechazar todas",
+  "Denegar",
+  "Continuar sin aceptar",
+  "Refuser",
+  "Tout refuser",
+  "Continuer sans accepter",
+  "Ablehnen",
+  "Alle ablehnen",
+  "Alles ablehnen",
+  "Rifiuta",
+  "Rifiuta tutto",
+  "Continua senza accettare",
+  "すべて拒否",
+];
+
+const CORE_VENDOR_LABELS = [
+  "Reject all",
+  "Deny",
+  "Rejeitar tudo",
+  "Alle ablehnen",
+  "Tout refuser",
+  "Rechazar todo",
+  "Rifiuta tutto",
+  "すべて拒否",
+];
+
+function optionsForSelector(selector) {
+  if (selector.startsWith("#")) return { id: selector.slice(1) };
+  if (selector.startsWith(".")) return { className: selector.slice(1) };
+  const m = selector.match(/^\[([\w-]+)='([^']*)'\]$/);
+  if (m) return { attrs: { [m[1]]: m[2] } };
+  throw new Error(`unsupported vendor selector: ${selector}`);
+}
+
+function vendorButton(selector, label, extra = {}) {
+  return h("button", { ...optionsForSelector(selector), ...extra }, label);
+}
+
+function vendorContainer(selector, children) {
+  return h("div", optionsForSelector(selector), ...children);
+}
+
+function strictPanel(label, options = {}) {
+  const reject = h(
+    "button",
+    { attrs: { type: "button" }, ...(options.buttonOptions || {}) },
+    label
+  );
+  const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+  const panel = h(
+    "div",
+    {
+      attrs: { role: "dialog" },
+      ...(options.panelOptions || {}),
     },
-    buttons: [accept, reject],
+    h("p", {}, options.copy ?? "We use cookies"),
+    reject,
+    accept
+  );
+  const doc = makeDocument({ bodyChildren: options.beforePanel ? [options.beforePanel, panel] : [panel], ...(options.doc || {}) });
+  return { doc, reject, accept, panel };
+}
+
+function clickCase(build) {
+  const { doc, targets = [] } = build();
+  runContentScript(doc);
+  return { doc, targets, clicks: totalClicks(doc) };
+}
+
+// ── Must click ───────────────────────────────────────────────────────────────
+test("vendor table: every button/container pair clicks core labels", () => {
+  const failures = [];
+  let cases = 0;
+  for (const vendor of VENDORS) {
+    for (const containerSel of vendor.containers) {
+      for (const buttonSel of vendor.buttons) {
+        for (const label of CORE_VENDOR_LABELS) {
+          cases++;
+          const button = vendorButton(buttonSel, label);
+          const panel = vendorContainer(containerSel, [button]);
+          const doc = makeDocument({ bodyChildren: [panel] });
+          runContentScript(doc);
+          if (button.clickCount !== 1 || totalClicks(doc) !== 1) {
+            failures.push(
+              `${vendor.name} ${buttonSel} in ${containerSel} "${label}": clicks=${button.clickCount}/${totalClicks(doc)}`
+            );
+          }
+        }
+      }
+    }
+  }
+  assert.equal(cases, 128);
+  assert.deepEqual(failures, []);
+});
+
+test("vendor table clicks every other listed label", () => {
+  const failures = [];
+  const first = VENDORS[0];
+  const buttonSel = first.buttons[0];
+  const containerSel = first.containers[0];
+  for (const label of VENDOR_LABELS) {
+    if (CORE_VENDOR_LABELS.includes(label)) continue;
+    const button = vendorButton(buttonSel, label);
+    const panel = vendorContainer(containerSel, [button]);
+    const doc = makeDocument({ bodyChildren: [panel] });
+    runContentScript(doc);
+    if (button.clickCount !== 1 || totalClicks(doc) !== 1) {
+      failures.push(`"${label}": clicks=${button.clickCount}/${totalClicks(doc)}`);
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("vendor path accepts real OneTrust nesting, outer dialog, shadow host and hidden first candidate", () => {
+  const failures = [];
+
+  // Real OneTrust nesting: container > banner > alertdialog > button.
+  {
+    const button = h(
+      "button",
+      { id: "onetrust-reject-all-handler" },
+      "Rejeitar tudo"
+    );
+    const inner = h(
+      "div",
+      { attrs: { role: "alertdialog" } },
+      h("p", {}, "Usamos cookies"),
+      button
+    );
+    const banner = h("div", { id: "onetrust-banner-sdk" }, inner);
+    const container = h("div", { id: "onetrust-consent-sdk" }, banner);
+    const doc = makeDocument({ bodyChildren: [container] });
+    runContentScript(doc);
+    if (button.clickCount !== 1) failures.push("real OneTrust nesting");
+  }
+
+  // Dialog around the container changes nothing.
+  {
+    const button = h("button", { className: "ot-pc-refuse-all-handler" }, "Reject all");
+    const container = h("div", { id: "onetrust-consent-sdk" }, button);
+    const outer = h("div", { attrs: { role: "dialog" } }, container);
+    const doc = makeDocument({ bodyChildren: [outer] });
+    runContentScript(doc);
+    if (button.clickCount !== 1) failures.push("dialog around container");
+  }
+
+  // Padding dialog between button and container is still part of the banner.
+  {
+    const button = h("button", { id: "CybotCookiebotDialogBodyButtonDecline" }, "Deny");
+    const panel = h("div", { attrs: { role: "dialog" } }, button);
+    const container = h("div", { id: "CybotCookiebotDialog" }, panel);
+    const doc = makeDocument({ bodyChildren: [container] });
+    runContentScript(doc);
+    if (button.clickCount !== 1) failures.push("inner dialog");
+  }
+
+  // Open shadow host: button inside shadow root, container outside it.
+  {
+    const host = h("div", { id: "shadow-host" });
+    const root = host.attachShadow();
+    const button = h("button", { id: "onetrust-reject-all-handler" }, "Reject all");
+    root.appendChild(button);
+    const container = h("div", { id: "onetrust-consent-sdk" }, host);
+    const doc = makeDocument({ bodyChildren: [container] });
+    runContentScript(doc);
+    if (button.clickCount !== 1) failures.push("button in shadow root");
+  }
+
+  // Container inside shadow root with the button.
+  {
+    const host = h("div", { id: "shadow-host" });
+    const root = host.attachShadow();
+    const button = h("button", { className: "cmplz-deny" }, "Reject all");
+    const container = h("div", { className: "cmplz-cookiebanner" }, button);
+    root.appendChild(container);
+    const doc = makeDocument({ bodyChildren: [host] });
+    runContentScript(doc);
+    if (button.clickCount !== 1) failures.push("container in shadow root");
+  }
+
+  // Hidden first candidate must not mask the valid following candidate.
+  {
+    const hidden = h(
+      "button",
+      { id: "onetrust-reject-all-handler", style: { display: "none" } },
+      "Reject all"
+    );
+    const hiddenWrap = h("div", { style: { display: "none" } }, hidden);
+    const visible = h("button", { className: "ot-pc-refuse-all-handler" }, "Reject all");
+    const container = h("div", { id: "onetrust-consent-sdk" }, hiddenWrap, visible);
+    const doc = makeDocument({ bodyChildren: [container] });
+    runContentScript(doc);
+    if (visible.clickCount !== 1 || hidden.clickCount !== 0) {
+      failures.push(
+        `hidden first candidate: visible=${visible.clickCount} hidden=${hidden.clickCount}`
+      );
+    }
+  }
+
+  assert.deepEqual(failures, []);
+});
+
+test("vendor path rejects acceptance labels and mixed/conflicting/invisible labels", () => {
+  const failures = [];
+  const acceptLabels = [
+    "Accept all",
+    "Accept",
+    "Agree",
+    "Allow",
+    "Got it",
+    "OK",
+    "Aceitar",
+    "Aceito",
+    "Permitir",
+    "Concordo",
+    "Aceptar",
+    "Accepter",
+    "Autoriser",
+    "Akzeptieren",
+    "Zustimmen",
+    "Accetta",
+    "I agree",
+    "Yes, accept all",
+    "Alles akzeptieren",
+    "Tout accepter",
+    "Aceitar tudo",
+    "Aceptar todo",
+    "Accetta tutto",
+    "允许所有",
+    "すべて同意",
+    "Reject all / Accept all",
+    "Reject all Accept all",
+    "",
+    "Reject\u200Ball",
+  ];
+  for (const label of acceptLabels) {
+    const button = vendorButton("#onetrust-reject-all-handler", label);
+    const panel = vendorContainer("#onetrust-consent-sdk", [
+      h("p", {}, "We use cookies"),
+      button,
+    ]);
+    const doc = makeDocument({ bodyChildren: [panel] });
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) {
+      failures.push(`accept/mixed "${label}": clicks=${totalClicks(doc)}`);
+    }
+  }
+
+  const conflictCases = [
+    ["title conflict", { attrs: { type: "button", title: "Accept all" } }],
+    ["aria-label conflict", { attrs: { type: "button", "aria-label": "Accept all" } }],
+    [
+      "aria-labelledby conflict",
+      {
+        attrs: { type: "button", "aria-labelledby": "lbl" },
+        extra: [h("span", { id: "lbl" }, "Accept all")],
+      },
+    ],
+    [
+      "aria-labelledby unresolved",
+      { attrs: { type: "button", "aria-labelledby": "missing" } },
+    ],
+    ["invisible aria format", { attrs: { type: "button", "aria-label": "Reject\u200Ball" } }],
+  ];
+  for (const [name, spec] of conflictCases) {
+    const button = h("button", { attrs: spec.attrs }, "Reject all");
+    const extra = spec.extra || [];
+    const panel = vendorContainer("#onetrust-consent-sdk", [
+      h("p", {}, "We use cookies"),
+      ...extra,
+      button,
+    ]);
+    const doc = makeDocument({ bodyChildren: [panel] });
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) {
+      failures.push(`${name}: clicks=${totalClicks(doc)}`);
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("vendor path rejects buttons outside their container and conflicting vendors", () => {
+  const failures = [];
+
+  // Vendor button outside its own panel, with strict English evidence around it.
+  {
+    const button = h("button", { id: "onetrust-reject-all-handler" }, "Reject all");
+    const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+    const dialog = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, "We use cookies"),
+      button,
+      accept
+    );
+    const doc = makeDocument({ bodyChildren: [dialog] });
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) failures.push(`outside panel: ${totalClicks(doc)}`);
+  }
+
+  // Vendor button inside a second vendor's container.
+  {
+    const button = h("button", { id: "onetrust-reject-all-handler" }, "Reject all");
+    const container = h("div", { id: "didomi-host" }, button);
+    const doc = makeDocument({ bodyChildren: [container] });
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) failures.push(`second vendor container: ${totalClicks(doc)}`);
+  }
+
+  // Vendor button inside its own container but also inside a second vendor's.
+  {
+    const button = h("button", { id: "onetrust-reject-all-handler" }, "Reject all");
+    const own = h("div", { id: "onetrust-consent-sdk" }, button);
+    const other = h("div", { id: "didomi-host" }, own);
+    const doc = makeDocument({ bodyChildren: [other] });
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) failures.push(`conflicting vendors: ${totalClicks(doc)}`);
+  }
+
+  // Ordinary Decline button in a dialog inside a vendor container (outer evidence only).
+  {
+    const button = h("button", { attrs: { type: "button" } }, "Decline");
+    const dialog = h("div", { attrs: { role: "dialog" } }, button);
+    const container = h(
+      "div",
+      { id: "onetrust-consent-sdk" },
+      h("p", {}, "We use cookies"),
+      dialog
+    );
+    const doc = makeDocument({ bodyChildren: [container] });
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) failures.push(`ordinary Decline in vendor dialog: ${totalClicks(doc)}`);
+  }
+
+  // Two viable vendor choices must click nothing.
+  {
+    const a = h("button", { id: "onetrust-reject-all-handler" }, "Reject all");
+    const b = h("button", { className: "ot-pc-refuse-all-handler" }, "Reject all");
+    const container = h("div", { id: "onetrust-consent-sdk" }, a, b);
+    const doc = makeDocument({ bodyChildren: [container] });
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) failures.push(`two vendor choices: ${totalClicks(doc)}`);
+  }
+
+  assert.deepEqual(failures, []);
+});
+
+test("vendor anchor link rules", () => {
+  const failures = [];
+  function check(name, buttonOptions, containerExtra = [], baseOptions = {}, expectClick) {
+    const button = h("a", { id: "onetrust-reject-all-handler", ...buttonOptions }, "Reject all");
+    const container = h("div", { id: "onetrust-consent-sdk" }, ...containerExtra, button);
+    const doc = makeDocument({ bodyChildren: [container], ...baseOptions });
+    runContentScript(doc);
+    if ((button.clickCount === 1) !== expectClick) {
+      failures.push(`${name}: clicks=${button.clickCount}`);
+    }
+  }
+
+  check("paired anchor no link", {}, [], {}, true);
+  check("paired anchor literal hash same base", { attrs: { href: "#" } }, [], {}, true);
+  check("paired anchor different link", { attrs: { href: "https://other.test/x" } }, [], {}, false);
+  check("paired anchor external base plus hash", { attrs: { href: "#" } }, [], { baseURI: "https://other.test/base" }, false);
+  check("paired anchor target", { attrs: { href: "#", target: "_blank" } }, [], {}, false);
+  check(
+    "paired anchor inherited base target",
+    { attrs: { href: "#" } },
+    [],
+    { headChildren: [h("base", { attrs: { target: "_blank" } })] },
+    false
+  );
+  check("paired anchor ping", { attrs: { href: "#", ping: "https://other.test/p" } }, [], {}, false);
+  check("paired anchor download", { attrs: { href: "#", download: "" } }, [], {}, false);
+
+  // An ordinary strict control may never be an anchor, even inside a banner.
+  {
+    const action = h("a", { attrs: { href: "#" } }, "Reject all");
+    const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+    const dialog = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, "We use cookies"),
+      action,
+      accept
+    );
+    const doc = makeDocument({ bodyChildren: [dialog] });
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) failures.push(`strict anchor: ${totalClicks(doc)}`);
+  }
+
+  assert.deepEqual(failures, []);
+});
+
+test("strict path clicks every allowed label in a real banner panel", () => {
+  const failures = [];
+  for (const label of STRICT_LABELS) {
+    const { doc, reject, accept } = strictPanel(label);
+    runContentScript(doc);
+    if (reject.clickCount !== 1 || accept.clickCount !== 0 || totalClicks(doc) !== 1) {
+      failures.push(`"${label}": reject=${reject.clickCount} accept=${accept.clickCount}`);
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("strict path positive fixtures: vendor containers, generic pair, shadow, iframe, hidden first candidate", () => {
+  const failures = [];
+
+  // Ordinary button without vendor marker inside a OneTrust HIDE container.
+  {
+    const button = h("button", { attrs: { type: "button" } }, "Reject all");
+    const container = h(
+      "div",
+      { id: "onetrust-consent-sdk" },
+      h("p", {}, "We use cookies"),
+      button
+    );
+    const doc = makeDocument({ bodyChildren: [container] });
+    runContentScript(doc);
+    if (button.clickCount !== 1) failures.push("strict OneTrust container");
+  }
+
+  // Ordinary button without vendor marker inside a COI HIDE container.
+  {
+    const button = h("button", { attrs: { type: "button" } }, "Only necessary");
+    const container = h(
+      "div",
+      { className: "coi-banner__wrapper" },
+      h("p", {}, "Cookie preferences"),
+      button
+    );
+    const doc = makeDocument({ bodyChildren: [container] });
+    runContentScript(doc);
+    if (button.clickCount !== 1) failures.push("strict COI container");
+  }
+
+  // Fixed generic panel with Accept all sibling.
+  {
+    const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+    const accept = h("button", { attrs: { type: "button" } }, "Accept all cookies");
+    const panel = h(
+      "div",
+      { style: { position: "fixed" } },
+      h("p", {}, "We use cookies"),
+      reject,
+      accept
+    );
+    const doc = makeDocument({ bodyChildren: [panel] });
+    runContentScript(doc);
+    if (reject.clickCount !== 1 || accept.clickCount !== 0) {
+      failures.push("fixed generic panel");
+    }
+  }
+
+  // Open shadow host with its own panel.
+  {
+    const host = h("div", { id: "shadow-host" });
+    const root = host.attachShadow();
+    const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+    const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+    const panel = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, "We use cookies"),
+      reject,
+      accept
+    );
+    root.appendChild(panel);
+    const doc = makeDocument({ bodyChildren: [host] });
+    runContentScript(doc);
+    if (reject.clickCount !== 1 || accept.clickCount !== 0) {
+      failures.push("strict shadow panel");
+    }
+  }
+
+  // Complete iframe document with its own complete banner panel.
+  {
+    const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+    const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+    const panel = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, "We use cookies"),
+      reject,
+      accept
+    );
+    const iframeDoc = makeDocument({ bodyChildren: [panel] });
+    runContentScript(iframeDoc);
+    if (reject.clickCount !== 1 || accept.clickCount !== 0) {
+      failures.push("complete iframe");
+    }
+  }
+
+  // Hidden first candidate in a generic panel: click the visible second one.
+  {
+    const hidden = h(
+      "button",
+      { attrs: { type: "button" }, style: { display: "none" } },
+      "Reject all"
+    );
+    const hiddenWrap = h("div", { style: { visibility: "hidden" } }, hidden);
+    const visible = h("button", { attrs: { type: "button" } }, "Reject all");
+    const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+    const panel = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, "We use cookies"),
+      hiddenWrap,
+      visible,
+      accept
+    );
+    const doc = makeDocument({ bodyChildren: [panel] });
+    runContentScript(doc);
+    if (visible.clickCount !== 1 || hidden.clickCount !== 0) {
+      failures.push(
+        `strict hidden first: visible=${visible.clickCount} hidden=${hidden.clickCount}`
+      );
+    }
+  }
+
+  // HIDE container with "Cookie consent".
+  {
+    const button = h("button", { attrs: { type: "button" } }, "Necessary only");
+    const container = h(
+      "div",
+      { className: "cmplz-cookiebanner" },
+      h("p", {}, "Cookie consent"),
+      button
+    );
+    const doc = makeDocument({ bodyChildren: [container] });
+    runContentScript(doc);
+    if (button.clickCount !== 1) failures.push("hide container cookie consent");
+  }
+
+  // Ordinary input[type=button] with its value as the label.
+  {
+    const button = h("input", { attrs: { type: "button", value: "Reject all" } });
+    const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+    const panel = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, "We use cookies"),
+      button,
+      accept
+    );
+    const doc = makeDocument({ bodyChildren: [panel] });
+    runContentScript(doc);
+    if (button.clickCount !== 1 || accept.clickCount !== 0) {
+      failures.push("input type button strict positive");
+    }
+  }
+
+  assert.deepEqual(failures, []);
+});
+
+test("strict path must not click meeting Decline, Do Not Sell, normal cookie dialog or outside-banner negatives", () => {
+  const failures = [];
+  function checkZero(name, build) {
+    const doc = build();
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) {
+      failures.push(`${name}: clicks=${totalClicks(doc)}`);
+    }
+  }
+
+  // Meeting invitation with Decline.
+  checkZero("meeting Decline", () => {
+    const decline = h("button", { attrs: { type: "button" } }, "Decline");
+    const accept = h("button", { attrs: { type: "button" } }, "Accept");
+    const panel = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, "Meeting invitation"),
+      decline,
+      accept
+    );
+    return makeDocument({ bodyChildren: [panel] });
   });
 
-  runContentScript(doc);
+  // Do Not Sell My Personal Information.
+  checkZero("Do Not Sell", () => {
+    const button = h("button", { attrs: { type: "button" } }, "Do Not Sell My Personal Information");
+    const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+    const panel = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, "We use cookies"),
+      button,
+      accept
+    );
+    return makeDocument({ bodyChildren: [panel] });
+  });
 
-  assert.equal(reject.clicked, true, "reject button was clicked");
-  assert.equal(accept.clicked, false, "accept button was NOT clicked");
+  // Normal dialog that merely mentions cookies (no matching phrase, no accept choice).
+  checkZero("normal dialog mentions cookies", () => {
+    const decline = h("button", { attrs: { type: "button" } }, "Reject all");
+    const panel = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, "This page mentions cookies and consent."),
+      decline
+    );
+    return makeDocument({ bodyChildren: [panel] });
+  });
+
+  // Ordinary old #1 negatives outside any banner.
+  checkZero("Accept all with OneTrust reject id", () => {
+    const button = h("button", { id: "onetrust-reject-all-handler" }, "Accept all");
+    return makeDocument({ bodyChildren: [button] });
+  });
+  checkZero("Accept all with #declineButton", () => {
+    const button = h("button", { id: "declineButton" }, "Accept all");
+    return makeDocument({ bodyChildren: [button] });
+  });
+  checkZero("Decline offer outside banner", () => {
+    const button = h("button", { attrs: { type: "button" } }, "Decline offer");
+    return makeDocument({ bodyChildren: [button] });
+  });
+  checkZero("ordinary Decline outside banner", () => {
+    const button = h("button", { attrs: { type: "button" } }, "Decline");
+    return makeDocument({ bodyChildren: [button] });
+  });
+  checkZero("strict link outside banner", () => {
+    const button = h("a", { attrs: { href: "#" } }, "Reject all");
+    return makeDocument({ bodyChildren: [button] });
+  });
+  checkZero("strict submit outside banner", () => {
+    const button = h("input", { attrs: { type: "submit", value: "Reject all" } });
+    return makeDocument({ bodyChildren: [button] });
+  });
+  checkZero("role-only button outside banner", () => {
+    const button = h("div", { attrs: { role: "button" } }, "Reject all");
+    return makeDocument({ bodyChildren: [button] });
+  });
+
+  // Parent-only iframe evidence: child frame has a panel and button but no own copy.
+  checkZero("parent-only iframe evidence", () => {
+    const parent = makeDocument({
+      bodyChildren: [
+        h(
+          "div",
+          { attrs: { role: "dialog" } },
+          h("p", {}, "We use cookies"),
+          h("button", { attrs: { type: "button" } }, "Reject all"),
+          h("button", { attrs: { type: "button" } }, "Accept all")
+        ),
+      ],
+    });
+    void parent;
+    const childReject = h("button", { attrs: { type: "button" } }, "Reject all");
+    const childAccept = h("button", { attrs: { type: "button" } }, "Accept all");
+    const childPanel = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      childReject,
+      childAccept
+    );
+    const childDoc = makeDocument({ bodyChildren: [childPanel] });
+    runContentScript(childDoc); // child frame script runs in its own document
+    // Parent evidence must not be used by the child; check the child result.
+    return childDoc;
+  });
+
+  assert.deepEqual(failures, []);
 });
 
-test("text fallback clicks 'Reject all' and never 'Accept all'", () => {
-  const accept = el("Accept all"); // no known id/class
-  const reject = el("Reject all");
-  const doc = makeDocument({ byId: {}, buttons: [accept, reject] });
+test("strict path rejects label conflicts, unsafe controls, hidden/offscreen and two choices", () => {
+  const failures = [];
+  function checkZero(name, build) {
+    const doc = build();
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) {
+      failures.push(`${name}: clicks=${totalClicks(doc)}`);
+    }
+  }
+  function panelWith(button, opts = {}) {
+    return h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, opts.copy ?? "We use cookies"),
+      button,
+      opts.noAccept ? null : h("button", { attrs: { type: "button" } }, "Accept all")
+    );
+  }
 
-  runContentScript(doc);
+  // Acceptance labels on strict path.
+  for (const label of [
+    "Accept all",
+    "Accept",
+    "Agree",
+    "Allow",
+    "Got it",
+    "OK",
+    "Aceitar",
+    "Aceito",
+    "Permitir",
+    "Concordo",
+    "Aceptar",
+    "Accepter",
+    "Autoriser",
+    "Akzeptieren",
+    "Zustimmen",
+    "Accetta",
+    "I agree",
+    "Yes, accept all",
+    "Alles akzeptieren",
+    "Tout accepter",
+    "Aceitar tudo",
+    "Aceptar todo",
+    "Accetta tutto",
+    "允许所有",
+    "すべて同意",
+    "Could not consent",
+  ]) {
+    checkZero(`strict accept "${label}"`, () =>
+      makeDocument({
+        bodyChildren: [
+          panelWith(h("button", { attrs: { type: "button" } }, label)),
+        ],
+      })
+    );
+  }
 
-  assert.equal(reject.clicked, true, "rejected via text heuristic");
-  assert.equal(accept.clicked, false, "never clicks accept");
+  // Mixed actions, Do not sell, blank labels.
+  for (const label of [
+    "Reject all / Accept all",
+    "Reject all Accept all",
+    "Do not sell",
+    "Do not sell my personal information",
+    "",
+    "Reject\u200Ball",
+  ]) {
+    checkZero(`strict label "${label}"`, () =>
+      makeDocument({
+        bodyChildren: [
+          panelWith(h("button", { attrs: { type: "button" } }, label)),
+        ],
+      })
+    );
+  }
+
+  // Conflicting title or ARIA and unresolved references.
+  checkZero("title conflict", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(
+          h(
+            "button",
+            { attrs: { type: "button", title: "Accept all" } },
+            "Reject all"
+          )
+        ),
+      ],
+    })
+  );
+  checkZero("aria-label conflict", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(
+          h(
+            "button",
+            { attrs: { type: "button", "aria-label": "Accept all" } },
+            "Reject all"
+          )
+        ),
+      ],
+    })
+  );
+  checkZero("aria-labelledby conflict", () => {
+    const ref = h("span", { id: "label-ref" }, "Accept all");
+    const button = h(
+      "button",
+      { attrs: { type: "button", "aria-labelledby": "label-ref" } },
+      "Reject all"
+    );
+    return makeDocument({
+      bodyChildren: [h("div", { attrs: { role: "dialog" } }, ref, h("p", {}, "We use cookies"), button, h("button", { attrs: { type: "button" } }, "Accept all"))],
+    });
+  });
+  checkZero("aria-labelledby unresolved", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(
+          h(
+            "button",
+            { attrs: { type: "button", "aria-labelledby": "missing-id" } },
+            "Reject all"
+          )
+        ),
+      ],
+    })
+  );
+
+  // Unsafe controls: disabled, inert, hidden ancestor, transparent, offscreen, zero rect.
+  checkZero("disabled button", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(h("button", { attrs: { type: "button", disabled: "" } }, "Reject all")),
+      ],
+    })
+  );
+  checkZero("inert button", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(h("button", { attrs: { type: "button", inert: "" } }, "Reject all")),
+      ],
+    })
+  );
+  checkZero("hidden ancestor", () => {
+    const button = h("button", { attrs: { type: "button" } }, "Reject all");
+    const hiddenAncestor = h("div", { style: { display: "none" } }, button);
+    return makeDocument({
+      bodyChildren: [
+        h(
+          "div",
+          { attrs: { role: "dialog" } },
+          h("p", {}, "We use cookies"),
+          hiddenAncestor,
+          h("button", { attrs: { type: "button" } }, "Accept all")
+        ),
+      ],
+    });
+  });
+  checkZero("transparent button", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(
+          h(
+            "button",
+            { attrs: { type: "button" }, style: { opacity: "0" } },
+            "Reject all"
+          )
+        ),
+      ],
+    })
+  );
+  checkZero("offscreen button", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(
+          h(
+            "button",
+            {
+              attrs: { type: "button" },
+              rect: { width: 100, height: 30, top: -100, left: 10, right: 110, bottom: -70 },
+            },
+            "Reject all"
+          )
+        ),
+      ],
+    })
+  );
+  checkZero("zero-sized button", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(
+          h(
+            "button",
+            {
+              attrs: { type: "button" },
+              rect: { width: 0, height: 0, top: 10, left: 10, right: 10, bottom: 10 },
+            },
+            "Reject all"
+          )
+        ),
+      ],
+    })
+  );
+
+  // Forms, submit/reset, links, nested interactive, role-only.
+  checkZero("button inside form", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(
+          h(
+            "form",
+            {},
+            h("button", { attrs: { type: "button" } }, "Reject all")
+          )
+        ),
+      ],
+    })
+  );
+  checkZero("button with form owner attribute", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(
+          h(
+            "button",
+            { attrs: { type: "button", form: "some-form" } },
+            "Reject all"
+          )
+        ),
+      ],
+    })
+  );
+  checkZero("submit button", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(
+          h("button", { attrs: { type: "submit" } }, "Reject all")
+        ),
+      ],
+    })
+  );
+  checkZero("reset button", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(
+          h("button", { attrs: { type: "reset" } }, "Reject all")
+        ),
+      ],
+    })
+  );
+  checkZero("input submit", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(
+          h("input", { attrs: { type: "submit", value: "Reject all" } })
+        ),
+      ],
+    })
+  );
+  checkZero("input reset", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(
+          h("input", { attrs: { type: "reset", value: "Reject all" } })
+        ),
+      ],
+    })
+  );
+  checkZero("link descendant", () => {
+    const button = h("button", { attrs: { type: "button" } }, "Reject all");
+    const anchor = h("a", { attrs: { href: "#" } }, button);
+    return makeDocument({ bodyChildren: [panelWith(anchor)] });
+  });
+  checkZero("anchor control", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(h("a", { attrs: { href: "#" } }, "Reject all")),
+      ],
+    })
+  );
+  checkZero("role-only div", () =>
+    makeDocument({
+      bodyChildren: [
+        panelWith(h("div", { attrs: { role: "button" } }, "Reject all")),
+      ],
+    })
+  );
+  checkZero("nested interactive", () => {
+    const inner = h("button", { attrs: { type: "button" } }, "Reject all");
+    const outer = h("button", { attrs: { type: "button" } }, inner);
+    return makeDocument({ bodyChildren: [panelWith(outer)] });
+  });
+
+  // Two viable choices.
+  checkZero("two viable strict choices", () => {
+    const a = h("button", { attrs: { type: "button" } }, "Reject all");
+    const b = h("button", { attrs: { type: "button" } }, "Reject all");
+    const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+    const panel = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, "We use cookies"),
+      a,
+      b,
+      accept
+    );
+    return makeDocument({ bodyChildren: [panel] });
+  });
+
+  assert.deepEqual(failures, []);
 });
 
-test("text fallback also honours 'Only necessary' style buttons", () => {
-  const accept = el("Accept all cookies");
-  const necessaryOnly = el("Only necessary");
-  const doc = makeDocument({ byId: {}, buttons: [accept, necessaryOnly] });
-
-  runContentScript(doc);
-
-  assert.equal(necessaryOnly.clicked, true, "chose necessary-only");
-  assert.equal(accept.clicked, false);
+test("strict path skips style checks for plain links", () => {
+  const links = [];
+  for (let i = 0; i < 150; i++) {
+    links.push(h("a", { attrs: { href: `/page-${i}` } }, `Page ${i}`));
+  }
+  const doc = makeDocument({
+    bodyChildren: [h("nav", {}, ...links)],
+  });
+  const styleCalls = [];
+  runContentScript(doc, { styleTracker: styleCalls });
+  assert.equal(
+    styleCalls.length,
+    0,
+    `unexpected getComputedStyle calls: ${styleCalls.length}`
+  );
 });
 
-test("does not click an 'Accept all' when no reject option exists", () => {
-  const accept = el("Accept all");
-  const doc = makeDocument({ byId: {}, buttons: [accept] });
+test("review round 1 rule 1: vendor button with unlisted label is not clicked", () => {
+  const failures = [];
+  for (const label of ["Reject and subscribe", "Manage options"]) {
+    const button = h(
+      "button",
+      { id: "onetrust-reject-all-handler" },
+      label
+    );
+    const container = h(
+      "div",
+      { id: "onetrust-consent-sdk" },
+      h("p", {}, "We use cookies"),
+      button
+    );
+    const doc = makeDocument({ bodyChildren: [container] });
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) {
+      failures.push(`"${label}": clicks=${totalClicks(doc)}`);
+    }
+  }
+  assert.deepEqual(failures, []);
+});
 
+test("review round 1 rule 2: strict path rejects vendor-only labels", () => {
+  const failures = [];
+  for (const label of ["Reject", "Deny", "Rejeitar tudo"]) {
+    const { doc, reject, accept } = strictPanel(label);
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) {
+      failures.push(
+        `"${label}": reject=${reject.clickCount} accept=${accept.clickCount}`
+      );
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("review round 1 rule 3: curated container without cookie phrase is not clicked", () => {
+  const button = h("button", { attrs: { type: "button" } }, "Reject all");
+  const container = h(
+    "div",
+    { className: "coi-banner__wrapper" },
+    h("p", {}, "Manage your settings"),
+    button
+  );
+  const doc = makeDocument({ bodyChildren: [container] });
   runContentScript(doc);
+  assert.equal(totalClicks(doc), 0);
+});
 
-  assert.equal(accept.clicked, false, "never auto-accepts");
+test("review round 1 rule 4: aria-disabled button is not clicked", () => {
+  const button = h(
+    "button",
+    { attrs: { type: "button", "aria-disabled": "true" } },
+    "Reject all"
+  );
+  const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+  const panel = h(
+    "div",
+    { attrs: { role: "dialog" } },
+    h("p", {}, "We use cookies"),
+    button,
+    accept
+  );
+  const doc = makeDocument({ bodyChildren: [panel] });
+  runContentScript(doc);
+  assert.equal(totalClicks(doc), 0);
+});
+
+test("review round 1 rule 5: aria-hidden ancestor button is not clicked", () => {
+  const button = h("button", { attrs: { type: "button" } }, "Reject all");
+  const wrapped = h("div", { attrs: { "aria-hidden": "true" } }, button);
+  const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+  const panel = h(
+    "div",
+    { attrs: { role: "dialog" } },
+    h("p", {}, "We use cookies"),
+    wrapped,
+    accept
+  );
+  const doc = makeDocument({ bodyChildren: [panel] });
+  runContentScript(doc);
+  assert.equal(totalClicks(doc), 0);
+});
+
+test("review round 1 rule 6: button inside disabled fieldset is not clicked", () => {
+  const button = h("button", { attrs: { type: "button" } }, "Reject all");
+  const fieldset = h("fieldset", { attrs: { disabled: "" } }, button);
+  const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+  const panel = h(
+    "div",
+    { attrs: { role: "dialog" } },
+    h("p", {}, "We use cookies"),
+    fieldset,
+    accept
+  );
+  const doc = makeDocument({ bodyChildren: [panel] });
+  runContentScript(doc);
+  assert.equal(totalClicks(doc), 0);
+});
+
+test("review round 1 rule 7: button below or right of the viewport is not clicked", () => {
+  const failures = [];
+  const cases = [
+    [
+      "below",
+      { width: 100, height: 30, top: 900, left: 10, right: 110, bottom: 930 },
+    ],
+    [
+      "right",
+      { width: 100, height: 30, top: 10, left: 1100, right: 1200, bottom: 40 },
+    ],
+  ];
+  for (const [name, rect] of cases) {
+    const button = h(
+      "button",
+      { attrs: { type: "button" }, rect },
+      "Reject all"
+    );
+    const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+    const panel = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, "We use cookies"),
+      button,
+      accept
+    );
+    const doc = makeDocument({ bodyChildren: [panel] });
+    runContentScript(doc);
+    if (totalClicks(doc) !== 0) {
+      failures.push(`${name}: clicks=${totalClicks(doc)}`);
+    }
+  }
+  assert.deepEqual(failures, []);
+});
+
+test("review round 1 rule 8: We use cookies only in a nested panel is not clicked", () => {
+  const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+  const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+  const nested = h(
+    "div",
+    { attrs: { role: "dialog" } },
+    h("p", {}, "We use cookies")
+  );
+  const outer = h(
+    "div",
+    { attrs: { role: "dialog" } },
+    nested,
+    reject,
+    accept
+  );
+  const doc = makeDocument({ bodyChildren: [outer] });
+  runContentScript(doc);
+  assert.equal(totalClicks(doc), 0);
+});
+
+test("review round 1 rule 9: Accept all only in a nested panel is not clicked", () => {
+  const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+  const nestedAccept = h(
+    "button",
+    { attrs: { type: "button" } },
+    "Accept all"
+  );
+  const nested = h(
+    "div",
+    { attrs: { role: "dialog" } },
+    nestedAccept
+  );
+  const outer = h(
+    "div",
+    { attrs: { role: "dialog" } },
+    h("p", {}, "We use cookies"),
+    nested,
+    reject
+  );
+  const doc = makeDocument({ bodyChildren: [outer] });
+  runContentScript(doc);
+  assert.equal(totalClicks(doc), 0);
+});
+
+test("strict path requires the right banner evidence and boundary", () => {
+  const failures = [];
+  function check(name, build, expectClick) {
+    const { doc, target } = build();
+    runContentScript(doc);
+    const clicked = target ? target.clickCount : totalClicks(doc);
+    if ((clicked === 1) !== expectClick || totalClicks(doc) > (expectClick ? 1 : 0)) {
+      failures.push(`${name}: clicks=${clicked}/${totalClicks(doc)}`);
+    }
+  }
+
+  // Generic dialog needs "we use cookies", not just "cookie preferences".
+  check(
+    "generic dialog cookie preferences only",
+    () => strictPanel("Reject all", { copy: "Cookie preferences" }),
+    false
+  );
+  // Generic dialog needs a visible Accept all/Accept all cookies choice.
+  check(
+    "generic dialog no accept sibling",
+    () => {
+      const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+      const panel = h(
+        "div",
+        { attrs: { role: "dialog" } },
+        h("p", {}, "We use cookies"),
+        reject
+      );
+      const doc = makeDocument({ bodyChildren: [panel] });
+      return { doc, target: reject };
+    },
+    false
+  );
+  check(
+    "generic dialog hidden accept sibling",
+    () => {
+      const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+      const accept = h(
+        "button",
+        { attrs: { type: "button" }, style: { display: "none" } },
+        "Accept all"
+      );
+      const panel = h(
+        "div",
+        { attrs: { role: "dialog" } },
+        h("p", {}, "We use cookies"),
+        reject,
+        accept
+      );
+      const doc = makeDocument({ bodyChildren: [panel] });
+      return { doc, target: reject };
+    },
+    false
+  );
+  check(
+    "fixed panel needs we use cookies and accept",
+    () => {
+      const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+      const accept = h("button", { attrs: { type: "button" } }, "Accept all cookies");
+      const panel = h(
+        "div",
+        { style: { position: "fixed" } },
+        h("p", {}, "We use cookies"),
+        reject,
+        accept
+      );
+      const doc = makeDocument({ bodyChildren: [panel] });
+      return { doc, target: reject };
+    },
+    true
+  );
+  check(
+    "fixed panel cookie consent lacks we use cookies",
+    () => {
+      const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+      const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+      const panel = h(
+        "div",
+        { style: { position: "fixed" } },
+        h("p", {}, "Cookie consent"),
+        reject,
+        accept
+      );
+      const doc = makeDocument({ bodyChildren: [panel] });
+      return { doc, target: reject };
+    },
+    false
+  );
+  check(
+    "hide container cookie consent",
+    () => {
+      const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+      const container = h(
+        "div",
+        { className: "cmplz-cookiebanner" },
+        h("p", {}, "Cookie consent"),
+        reject
+      );
+      const doc = makeDocument({ bodyChildren: [container] });
+      return { doc, target: reject };
+    },
+    true
+  );
+  check(
+    "no panel with page evidence",
+    () => {
+      const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+      const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+      const doc = makeDocument({
+        bodyChildren: [h("p", {}, "We use cookies"), reject, accept],
+      });
+      return { doc, target: reject };
+    },
+    false
+  );
+  check(
+    "nested panel does not lend evidence",
+    () => {
+      const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+      const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+      const inner = h("div", { attrs: { role: "dialog" } }, reject, accept);
+      const outer = h(
+        "div",
+        { attrs: { role: "dialog" } },
+        h("p", {}, "We use cookies"),
+        inner
+      );
+      const doc = makeDocument({ bodyChildren: [outer] });
+      return { doc, target: reject };
+    },
+    false
+  );
+  check(
+    "hidden evidence text does not count",
+    () => {
+      const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+      const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+      const panel = h(
+        "div",
+        { attrs: { role: "dialog" } },
+        h("p", { style: { display: "none" } }, "We use cookies"),
+        reject,
+        accept
+      );
+      const doc = makeDocument({ bodyChildren: [panel] });
+      return { doc, target: reject };
+    },
+    false
+  );
+  check(
+    "control label is not evidence",
+    () => {
+      const reject = h("button", { attrs: { type: "button" } }, "Reject all");
+      const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+      const copyControl = h("button", { attrs: { type: "button" } }, "We use cookies");
+      const panel = h(
+        "div",
+        { attrs: { role: "dialog" } },
+        copyControl,
+        reject,
+        accept
+      );
+      const doc = makeDocument({ bodyChildren: [panel] });
+      return { doc, target: reject };
+    },
+    false
+  );
+
+  // Quantcast secondary style alone does not prove rejection.
+  check(
+    "Quantcast secondary without reject label",
+    () => {
+      const button = h(
+        "button",
+        { attrs: { mode: "secondary", type: "button" } },
+        "Learn more"
+      );
+      const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+      const panel = h(
+        "div",
+        { className: "qc-cmp2-container" },
+        h("p", {}, "We use cookies"),
+        button,
+        accept
+      );
+      const doc = makeDocument({ bodyChildren: [panel] });
+      return { doc, target: button };
+    },
+    false
+  );
+  check(
+    "Quantcast secondary with reject label and panel",
+    () => {
+      const button = h(
+        "button",
+        { attrs: { mode: "secondary", type: "button" } },
+        "Reject all"
+      );
+      const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+      const panel = h(
+        "div",
+        { className: "qc-cmp2-container" },
+        h("p", {}, "We use cookies"),
+        button,
+        accept
+      );
+      const doc = makeDocument({ bodyChildren: [panel] });
+      return { doc, target: button };
+    },
+    true
+  );
+
+  assert.deepEqual(failures, []);
 });

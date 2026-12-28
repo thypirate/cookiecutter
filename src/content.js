@@ -1,8 +1,8 @@
 // Auto-reject website cookie-consent banners (the OneTrust / Cookiebot / etc.
 // popups). Runs in every frame so it can also reach CMP banners rendered inside
 // iframes. Strategy:
-//   1. Click a known CMP "Reject all" button if present.
-//   2. Otherwise click any visible button whose text means "reject".
+//   1. Click a vendor's own reject button inside its own banner container.
+//   2. Otherwise click an ordinary reject button with strict label and banner checks.
 //   3. If nothing was clickable after a short window, hide known banners.
 //
 // Plain (non-module) content script: use the chrome/browser global directly.
@@ -10,31 +10,72 @@
   "use strict";
   const api = globalThis.browser ?? globalThis.chrome;
 
-  // Known "reject / decline" buttons, by CMP.
-  const REJECT_SELECTORS = [
-    "#onetrust-reject-all-handler", // OneTrust
-    ".ot-pc-refuse-all-handler",
-    "#CybotCookiebotDialogBodyButtonDecline", // Cookiebot
-    "#CybotCookiebotDialogBodyLevelButtonLevelOptinDeclineAll",
-    "[data-testid='uc-deny-all-button']", // Usercentrics
-    "#didomi-notice-disagree-button", // Didomi
-    ".didomi-continue-without-agreeing",
+  // Each vendor's own reject buttons and the container they belong in.
+  const VENDOR_RULES = [
+    {
+      id: "onetrust",
+      buttons: ["#onetrust-reject-all-handler", ".ot-pc-refuse-all-handler"],
+      containers: ["#onetrust-consent-sdk"],
+    },
+    {
+      id: "cookiebot",
+      buttons: [
+        "#CybotCookiebotDialogBodyButtonDecline",
+        "#CybotCookiebotDialogBodyLevelButtonLevelOptinDeclineAll",
+      ],
+      containers: ["#CybotCookiebotDialog"],
+    },
+    {
+      id: "usercentrics",
+      buttons: ["[data-testid='uc-deny-all-button']"],
+      containers: ["#usercentrics-root"],
+    },
+    {
+      id: "didomi",
+      buttons: [
+        "#didomi-notice-disagree-button",
+        ".didomi-continue-without-agreeing",
+      ],
+      containers: ["#didomi-host"],
+    },
+    {
+      id: "cookieyes",
+      buttons: [".cky-btn-reject", "[data-cky-tag='reject-button']"],
+      containers: [".cky-consent-container", ".cky-modal"],
+    },
+    {
+      id: "osano",
+      buttons: [".osano-cm-denyAll", ".osano-cm-button--type_denyAll"],
+      containers: [".osano-cm-window"],
+    },
+    {
+      id: "trustarc",
+      buttons: ["#truste-consent-required"],
+      containers: ["#truste-consent-track"],
+    },
+    {
+      id: "complianz",
+      buttons: [".cmplz-deny"],
+      containers: [".cmplz-cookiebanner"],
+    },
+    {
+      id: "cookie-info",
+      buttons: ["#declineButton"],
+      containers: [".coi-banner__wrapper"],
+    },
+  ];
+
+  // Unpaired CMP selectors may only use the strict path.
+  const UNPAIRED_SELECTORS = [
     ".qc-cmp2-summary-buttons button[mode='secondary']", // Quantcast
-    ".cky-btn-reject", // CookieYes
-    "[data-cky-tag='reject-button']",
-    ".osano-cm-denyAll", // Osano
-    ".osano-cm-button--type_denyAll",
     "[data-tid='banner-decline']", // Termly
     ".t-declineAllButton",
-    "#declineButton", // Cookie Information
     "[onclick*='declineAllCategories']",
     ".sp_choice_type_REJECT_ALL", // Sourcepoint
     "button[title='Reject All']",
-    ".cmplz-deny", // Complianz (WordPress)
     "._brlbs-refuse-btn", // Borlabs
     "#cookiescript_reject", // CookieScript
     ".cc-nb-reject", // Termly/cookieconsent variants
-    "#truste-consent-required", // TrustArc
     ".trustarc-decline-btn",
     ".iubenda-cs-reject-btn", // iubenda
     ".fc-cta-do-not-consent", // Google Funding Choices
@@ -61,29 +102,610 @@
     ".cmplz-cookiebanner",
   ];
 
-  // Text that means "reject"; and text we must never click ("accept").
-  const REJECT_TEXT = [
-    /\breject all\b/i,
-    /reject non[- ]?essential/i,
-    /reject optional/i,
-    /\bdecline all\b/i,
-    /\bdecline\b/i,
-    /\bdeny all\b/i,
-    /only (strictly )?(necessary|essential|required)/i,
-    /(necessary|essential) (cookies )?only/i,
-    /\brefuse all\b/i,
-    /continue without accepting/i,
-    /do not (consent|accept|agree|sell)/i,
-    /\bi decline\b/i,
-  ];
-  const ACCEPT_TEXT = /accept|agree|allow all|got it|enable|i'?m ok|sounds good/i;
+  const STRICT_REJECT_LABELS = new Set([
+    "reject all",
+    "reject all cookies",
+    "reject non-essential",
+    "reject optional",
+    "decline all",
+    "decline",
+    "i decline",
+    "deny all",
+    "refuse all",
+    "only necessary",
+    "only essential",
+    "necessary only",
+    "necessary cookies only",
+    "do not consent",
+  ]);
 
-  function isVisible(el) {
-    if (!el || el.disabled) return false;
-    const rects = el.getClientRects();
-    if (!rects.length) return false;
-    const style = getComputedStyle(el);
-    return style.visibility !== "hidden" && style.display !== "none";
+  const VENDOR_REJECT_LABELS = new Set([
+    ...STRICT_REJECT_LABELS,
+    "reject",
+    "deny",
+    "disagree",
+    "disagree and close",
+    "continue without agreeing",
+    "continue without accepting",
+    "use necessary cookies only",
+    "rejeitar",
+    "rejeitar tudo",
+    "rejeitar todos",
+    "recusar",
+    "recusar tudo",
+    "continuar sem aceitar",
+    "rechazar",
+    "rechazar todo",
+    "rechazar todas",
+    "denegar",
+    "continuar sin aceptar",
+    "refuser",
+    "tout refuser",
+    "continuer sans accepter",
+    "ablehnen",
+    "alle ablehnen",
+    "alles ablehnen",
+    "rifiuta",
+    "rifiuta tutto",
+    "continua senza accettare",
+    "すべて拒否",
+  ]);
+
+  const ACCEPT_VETO =
+    /accept|agree|allow|got it|aceitar|aceito|permitir|concordo|aceptar|accepter|autoriser|akzeptieren|zustimmen|accetta|enable|sounds good|允许所有|すべて同意|(?:^|[^a-z])ok(?:$|[^a-z])/i;
+
+  const CONTROL_CANDIDATE_SELECTOR = "button, input, a, [role='button']";
+  const SKIP_COPY_TAGS = new Set(["script", "style", "noscript", "template"]);
+  const INTERACTIVE_TAGS = new Set([
+    "button",
+    "a",
+    "input",
+    "select",
+    "textarea",
+    "option",
+  ]);
+  const INTERACTIVE_ROLES = new Set([
+    "button",
+    "link",
+    "checkbox",
+    "radio",
+    "switch",
+    "menuitem",
+    "tab",
+  ]);
+
+  function safeQueryAll(root, selector) {
+    try {
+      if (!root || typeof root.querySelectorAll !== "function") return [];
+      return Array.from(root.querySelectorAll(selector));
+    } catch {
+      return [];
+    }
+  }
+
+  function matchesSelector(el, selector) {
+    if (!el || typeof el.matches !== "function") return false;
+    try {
+      return el.matches(selector);
+    } catch {
+      return false;
+    }
+  }
+
+  function matchesAny(el, selectors) {
+    for (const selector of selectors) {
+      if (matchesSelector(el, selector)) return true;
+    }
+    return false;
+  }
+
+  function isElement(node) {
+    return Boolean(node) && node.nodeType === 1;
+  }
+
+  function parentOf(node) {
+    if (!node) return null;
+    if (node.parentNode) return node.parentNode;
+    if (node.host) return node.host;
+    return null;
+  }
+
+  function tagOf(el) {
+    return (el.localName || el.tagName || "").toLowerCase();
+  }
+
+  function attr(el, name) {
+    if (!el || typeof el.getAttribute !== "function") return null;
+    return el.getAttribute(name);
+  }
+
+  function hasAttr(el, name) {
+    return Boolean(
+      el && typeof el.hasAttribute === "function" && el.hasAttribute(name)
+    );
+  }
+
+  function computedStyleOf(el) {
+    try {
+      return typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function isHiddenByStyle(el) {
+    if (!el) return true;
+    if (el.hidden || hasAttr(el, "hidden") || el.inert || hasAttr(el, "inert")) {
+      return true;
+    }
+    if (attr(el, "aria-hidden") === "true") return true;
+    const style = computedStyleOf(el);
+    if (!style) return false;
+    if (style.display === "none") return true;
+    if (style.visibility === "hidden" || style.visibility === "collapse") {
+      return true;
+    }
+    const opacity = parseFloat(style.opacity);
+    if (!Number.isNaN(opacity) && opacity <= 0) return true;
+    return false;
+  }
+
+  function isVisibleInTree(el, requireRects) {
+    let node = el;
+    while (node && node.nodeType !== 9) {
+      if (isElement(node)) {
+        if (isHiddenByStyle(node)) return false;
+        if (node !== el && (node.disabled || hasAttr(node, "disabled"))) {
+          return false;
+        }
+      }
+      node = parentOf(node);
+    }
+    if (!requireRects) return true;
+    const rects =
+      typeof el.getClientRects === "function" ? el.getClientRects() : null;
+    if (!rects || !rects.length) return false;
+    let hasNonzero = false;
+    for (const rect of rects) {
+      if (rect && rect.width > 0 && rect.height > 0) {
+        hasNonzero = true;
+        break;
+      }
+    }
+    if (!hasNonzero) return false;
+    const bounds =
+      typeof el.getBoundingClientRect === "function"
+        ? el.getBoundingClientRect()
+        : rects[0];
+    if (!bounds || !(bounds.width > 0) || !(bounds.height > 0)) return false;
+    const docEl = document.documentElement;
+    const width = docEl && docEl.clientWidth;
+    const height = docEl && docEl.clientHeight;
+    if (
+      Number.isFinite(width) &&
+      width > 0 &&
+      Number.isFinite(height) &&
+      height > 0
+    ) {
+      if (
+        !(
+          bounds.right > 0 &&
+          bounds.bottom > 0 &&
+          bounds.left < width &&
+          bounds.top < height
+        )
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function isInteractive(el) {
+    if (!isElement(el)) return false;
+    if (INTERACTIVE_TAGS.has(tagOf(el))) return true;
+    const role = (attr(el, "role") || "").trim().toLowerCase();
+    if (INTERACTIVE_ROLES.has(role)) return true;
+    if (hasAttr(el, "contenteditable")) return true;
+    return false;
+  }
+
+  function hasInteractiveAncestor(el) {
+    let node = parentOf(el);
+    while (node && node.nodeType !== 9) {
+      if (isElement(node) && isInteractive(node)) return true;
+      node = parentOf(node);
+    }
+    return false;
+  }
+
+  function hasAncestorTag(el, tag) {
+    let node = parentOf(el);
+    while (node && node.nodeType !== 9) {
+      if (isElement(node) && tagOf(node) === tag) return true;
+      node = parentOf(node);
+    }
+    return false;
+  }
+
+  function hasFormOwner(el) {
+    if (el && el.form) return true;
+    if (hasAttr(el, "form")) return true;
+    return hasAncestorTag(el, "form");
+  }
+
+  function stripFragment(value) {
+    const index = value.indexOf("#");
+    return index === -1 ? value : value.slice(0, index);
+  }
+
+  function isSafeAnchor(el) {
+    const rawLink = attr(el, "href");
+    if (rawLink !== null) {
+      if (rawLink !== "#") return false;
+      const base = document.baseURI;
+      const page = document.URL;
+      if (typeof base !== "string" || typeof page !== "string") return false;
+      if (stripFragment(base) !== stripFragment(page)) return false;
+    }
+    if (hasAttr(el, "target") || hasAttr(el, "ping") || hasAttr(el, "download")) {
+      return false;
+    }
+    for (const baseEl of safeQueryAll(document, "base")) {
+      if (hasAttr(baseEl, "target")) return false;
+    }
+    return true;
+  }
+
+  function checkControl(el, allowAnchor) {
+    if (!isElement(el)) return false;
+    if (!isVisibleInTree(el, true)) return false;
+    if (hasInteractiveAncestor(el)) return false;
+    if (hasFormOwner(el)) return false;
+    if (
+      el.disabled ||
+      hasAttr(el, "disabled") ||
+      attr(el, "aria-disabled") === "true"
+    ) {
+      return false;
+    }
+    if (hasAttr(el, "inert") || el.inert) return false;
+    for (const child of safeQueryAll(el, "*")) {
+      if (isInteractive(child)) return false;
+    }
+    const tag = tagOf(el);
+    if (tag === "a") {
+      if (!allowAnchor) return false;
+      return isSafeAnchor(el);
+    }
+    if (tag === "button") {
+      const typeValue = attr(el, "type");
+      if (
+        typeValue !== null &&
+        typeValue.trim() !== "" &&
+        typeValue.trim().toLowerCase() !== "button"
+      ) {
+        return false;
+      }
+      return true;
+    }
+    if (tag === "input") {
+      const typeValue = (attr(el, "type") || "").trim().toLowerCase();
+      if (typeValue !== "button") return false;
+      return true;
+    }
+    return false;
+  }
+
+  function normalizeText(text) {
+    if (typeof text !== "string") return "";
+    return text
+      .normalize("NFKC")
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function hasInvisibleChars(text) {
+    if (typeof text !== "string") return false;
+    if (/[\p{Cf}]/u.test(text)) return true;
+    return /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(text);
+  }
+
+  function visibleTextOf(el) {
+    if (!isElement(el)) return "";
+    const tag = tagOf(el);
+    if (tag === "input") {
+      const value = typeof el.value === "string" ? el.value : "";
+      const attrValue = attr(el, "value");
+      return value || attrValue || "";
+    }
+    if (typeof el.innerText === "string" && el.innerText.trim() !== "") {
+      return el.innerText;
+    }
+    if (typeof el.textContent === "string") return el.textContent;
+    return "";
+  }
+
+  function getLabel(el) {
+    const rawVisible = visibleTextOf(el);
+    if (hasInvisibleChars(rawVisible)) return null;
+    const norm = normalizeText(rawVisible);
+    if (!norm) return null;
+    if (hasAttr(el, "title")) {
+      const rawTitle = attr(el, "title");
+      if (hasInvisibleChars(rawTitle)) return null;
+      const titleNorm = normalizeText(rawTitle);
+      if (titleNorm && titleNorm !== norm) return null;
+    }
+    if (hasAttr(el, "aria-label")) {
+      const rawAria = attr(el, "aria-label");
+      if (hasInvisibleChars(rawAria)) return null;
+      const ariaNorm = normalizeText(rawAria);
+      if (!ariaNorm || ariaNorm !== norm) return null;
+    }
+    if (hasAttr(el, "aria-labelledby")) {
+      const rawIds = attr(el, "aria-labelledby");
+      if (hasInvisibleChars(rawIds)) return null;
+      const ids = rawIds.trim().split(/\s+/).filter(Boolean);
+      if (!ids.length) return null;
+      const root = typeof el.getRootNode === "function" ? el.getRootNode() : document;
+      const parts = [];
+      for (const id of ids) {
+        const ref =
+          root && typeof root.getElementById === "function"
+            ? root.getElementById(id)
+            : null;
+        if (!ref) return null;
+        const refText = visibleTextOf(ref);
+        if (hasInvisibleChars(refText)) return null;
+        parts.push(refText);
+      }
+      const refNorm = normalizeText(parts.join(" "));
+      if (!refNorm || refNorm !== norm) return null;
+    }
+    return norm;
+  }
+
+  function isControlLabelElement(el) {
+    if (!isElement(el)) return false;
+    const tag = tagOf(el);
+    if (
+      tag === "button" ||
+      tag === "a" ||
+      tag === "input" ||
+      tag === "select" ||
+      tag === "textarea" ||
+      tag === "option" ||
+      tag === "label"
+    ) {
+      return true;
+    }
+    const role = (attr(el, "role") || "").trim().toLowerCase();
+    if (INTERACTIVE_ROLES.has(role)) return true;
+    if (hasAttr(el, "contenteditable")) return true;
+    return false;
+  }
+
+  function boundaryFlags(el) {
+    if (!isElement(el)) return null;
+    const tag = tagOf(el);
+    if (tag === "html" || tag === "body") return null;
+    const role = (attr(el, "role") || "").trim().toLowerCase();
+    const style = computedStyleOf(el);
+    const fixed = Boolean(style && style.position === "fixed");
+    const dialog =
+      tag === "dialog" ||
+      role === "dialog" ||
+      role === "alertdialog" ||
+      attr(el, "aria-modal") === "true";
+    const hide = matchesAny(el, HIDE_SELECTORS);
+    if (!dialog && !fixed && !hide) return null;
+    return { dialog, fixed, hide, generic: dialog || fixed };
+  }
+
+  function findBoundary(candidate) {
+    let node = parentOf(candidate);
+    while (node && node.nodeType !== 9) {
+      if (node.nodeType === 11) {
+        if (!node.host) return null;
+      } else if (isElement(node)) {
+        const flags = boundaryFlags(node);
+        if (flags) return { el: node, ...flags };
+      }
+      node = parentOf(node);
+    }
+    return null;
+  }
+
+  function collectCopyText(panel) {
+    const parts = [];
+    function visit(node, isPanelRoot) {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const data =
+          typeof node.data === "string" ? node.data : node.textContent || "";
+        if (data) parts.push(data);
+        return;
+      }
+      if (node.nodeType === 11) {
+        for (const child of node.childNodes || []) visit(child, false);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (isHiddenByStyle(node)) return;
+      if (!isPanelRoot) {
+        if (SKIP_COPY_TAGS.has(tagOf(node))) return;
+        if (isControlLabelElement(node)) return;
+        if (boundaryFlags(node)) return;
+      }
+      if (node.shadowRoot) {
+        visit(node.shadowRoot, false);
+        return;
+      }
+      for (const child of node.childNodes || []) visit(child, false);
+    }
+    visit(panel, true);
+    return parts.join(" ");
+  }
+
+  function hasPhrase(text, phrase) {
+    return new RegExp("\\b" + phrase + "\\b").test(text);
+  }
+
+  function isAcceptChoiceControl(el) {
+    const tag = tagOf(el);
+    if (tag === "button" || tag === "input" || tag === "a") return true;
+    const role = (attr(el, "role") || "").trim().toLowerCase();
+    return role === "button" || role === "link";
+  }
+
+  function hasAcceptChoice(panel, candidate) {
+    let found = false;
+    function visit(node, isRoot) {
+      if (found || !node) return;
+      if (node.nodeType === 3) return;
+      if (node.nodeType === 11) {
+        for (const child of node.childNodes || []) {
+          visit(child, false);
+          if (found) return;
+        }
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (isHiddenByStyle(node)) return;
+      if (!isRoot && boundaryFlags(node)) return;
+      if (node !== candidate && isAcceptChoiceControl(node)) {
+        if (
+          isVisibleInTree(node, true) &&
+          !node.disabled &&
+          !hasAttr(node, "disabled") &&
+          attr(node, "aria-disabled") !== "true" &&
+          !node.inert &&
+          !hasAttr(node, "inert")
+        ) {
+          const raw = visibleTextOf(node);
+          if (!hasInvisibleChars(raw)) {
+            const norm = normalizeText(raw);
+            if (norm === "accept all" || norm === "accept all cookies") {
+              found = true;
+              return;
+            }
+          }
+        }
+      }
+      if (node.shadowRoot) {
+        visit(node.shadowRoot, false);
+        return;
+      }
+      for (const child of node.childNodes || []) {
+        visit(child, false);
+        if (found) return;
+      }
+    }
+    visit(panel, true);
+    return found;
+  }
+
+  function hasStrictBannerEvidence(candidate) {
+    const boundary = findBoundary(candidate);
+    if (!boundary) return false;
+    const copy = normalizeText(collectCopyText(boundary.el));
+    const hasWeUse = hasPhrase(copy, "we use cookies");
+    if (boundary.generic) {
+      if (!hasWeUse) return false;
+      return hasAcceptChoice(boundary.el, candidate);
+    }
+    return (
+      hasWeUse ||
+      hasPhrase(copy, "cookie preferences") ||
+      hasPhrase(copy, "cookie consent")
+    );
+  }
+
+  function vendorContainerFor(el, vendor) {
+    let paired = false;
+    let node = parentOf(el);
+    while (node && node.nodeType !== 9) {
+      if (node.nodeType === 11) {
+        if (!node.host) return false;
+      } else if (isElement(node)) {
+        for (const other of VENDOR_RULES) {
+          if (other.id === vendor.id) continue;
+          if (matchesAny(node, other.containers)) return false;
+        }
+        if (matchesAny(node, vendor.containers)) paired = true;
+      }
+      node = parentOf(node);
+    }
+    return paired;
+  }
+
+  function isVendorEligible(el, vendor) {
+    if (!vendorContainerFor(el, vendor)) return false;
+    if (!checkControl(el, true)) return false;
+    const norm = getLabel(el);
+    if (!norm) return false;
+    if (VENDOR_REJECT_LABELS.has(norm)) return true;
+    if (ACCEPT_VETO.test(norm)) return false;
+    return false;
+  }
+
+  function isStrictEligible(el) {
+    const tag = tagOf(el);
+    if (tag !== "button" && tag !== "input") return false;
+    const norm = getLabel(el);
+    if (!norm) return false;
+    if (ACCEPT_VETO.test(norm)) return false;
+    if (!STRICT_REJECT_LABELS.has(norm)) return false;
+    if (!checkControl(el, false)) return false;
+    return hasStrictBannerEvidence(el);
+  }
+
+  function collectCandidates() {
+    const map = new Map();
+    const touch = (el) => {
+      if (!isElement(el)) return null;
+      let rec = map.get(el);
+      if (!rec) {
+        rec = { el, vendorIds: new Set(), strict: false };
+        map.set(el, rec);
+      }
+      return rec;
+    };
+    for (const root of allRoots(document)) {
+      for (const vendor of VENDOR_RULES) {
+        for (const selector of vendor.buttons) {
+          for (const el of safeQueryAll(root, selector)) {
+            const rec = touch(el);
+            if (rec) rec.vendorIds.add(vendor.id);
+          }
+        }
+      }
+      for (const selector of UNPAIRED_SELECTORS) {
+        for (const el of safeQueryAll(root, selector)) {
+          const rec = touch(el);
+          if (rec) rec.strict = true;
+        }
+      }
+      for (const el of safeQueryAll(root, CONTROL_CANDIDATE_SELECTOR)) {
+        const rec = touch(el);
+        if (rec) rec.strict = true;
+      }
+    }
+    return Array.from(map.values());
+  }
+
+  function isEligibleCandidate(rec) {
+    if (rec.vendorIds.size > 0) {
+      if (rec.vendorIds.size > 1) return false;
+      const vendorId = rec.vendorIds.values().next().value;
+      const vendor = VENDOR_RULES.find((rule) => rule.id === vendorId);
+      if (!vendor) return false;
+      return isVendorEligible(rec.el, vendor);
+    }
+    if (rec.strict) return isStrictEligible(rec.el);
+    return false;
   }
 
   // Walk the document and all open shadow roots.
@@ -95,38 +717,20 @@
     }
   }
 
+  let clickedOnce = false;
+
   function clickReject() {
-    // 1) Known CMP buttons.
-    for (const root of allRoots(document)) {
-      for (const sel of REJECT_SELECTORS) {
-        let el;
-        try {
-          el = root.querySelector(sel);
-        } catch {
-          continue;
-        }
-        if (el && isVisible(el)) {
-          el.click();
-          return true;
-        }
-      }
+    if (clickedOnce) return false;
+    const eligible = [];
+    for (const rec of collectCandidates()) {
+      if (isEligibleCandidate(rec)) eligible.push(rec);
     }
-    // 2) Text heuristic.
-    for (const root of allRoots(document)) {
-      const candidates = root.querySelectorAll(
-        "button, a, [role='button'], input[type='button'], input[type='submit']"
-      );
-      for (const el of candidates) {
-        const text = (el.innerText || el.textContent || el.value || "").trim();
-        if (!text || text.length > 40) continue;
-        if (ACCEPT_TEXT.test(text)) continue;
-        if (REJECT_TEXT.some((re) => re.test(text)) && isVisible(el)) {
-          el.click();
-          return true;
-        }
-      }
-    }
-    return false;
+    if (eligible.length !== 1) return false;
+    const target = eligible[0];
+    if (!isEligibleCandidate(target)) return false;
+    clickedOnce = true;
+    target.el.click();
+    return true;
   }
 
   // EasyList Cookie List generic hide selectors (loaded by banner-db.js),

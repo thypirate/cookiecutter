@@ -132,12 +132,25 @@ popup when you change a setting, so choices apply retroactively).
 ### `src/content.js` — auto-reject cookie banners
 A content script injected into every page/frame (`all_frames: true`). When the
 `autoReject` setting is on (default), it dismisses the website's own consent
-popup:
-1. **Click a known CMP reject button** (OneTrust, Cookiebot, Usercentrics,
-   Didomi, Quantcast, CookieYes, Osano, Termly, Sourcepoint, Complianz…).
-2. **Text fallback** — click any visible button whose text means "reject"
-   (and never one that says accept/agree).
-3. **Hide fallback** — after ~8s, hide known banner containers — the curated
+popup using two paths that share one safety check:
+1. **Vendor path** — for a button that matches a paired vendor selector, walk
+   up (across open shadow hosts, through dialogs and panels) to that vendor's
+   own container. The whole label must be a known reject label in the vendor
+   table; accept labels are vetoed. A listed vendor selector that fails its
+   container or label check never falls back to the strict path.
+2. **Strict path** — for unpaired selectors and ordinary controls, require the
+   whole visible label to be an allowed English reject label and require banner
+   evidence inside the nearest dialog, fixed panel or curated HIDE container.
+   Generic dialogs and fixed panels also need a visible Accept all / Accept all
+   cookies choice in the same panel. Labels with conflicting title/ARIA or
+   unresolved label references are skipped.
+3. **Safety checks** — both paths collect and deduplicate candidates across
+   open roots and click only when exactly one is eligible. Controls must be
+   native buttons or `input[type=button]` without a form owner (only a paired
+   vendor control may be a link, with no href or a same-page `#`), visible,
+   enabled, not inert, on-screen and not nested interactive. Accept labels are
+   never clicked.
+4. **Hide fallback** — after ~8s, hide known banner containers — the curated
    CMP list plus the ~7,700 EasyList Cookie List selectors from
    `banner-db.js` — and restore page scroll if nothing was clickable.
 
@@ -179,10 +192,11 @@ on the next page load.
 You visit `news.example.com`, which shows a OneTrust consent banner and sets
 an analytics cookie.
 
-1. **Banner layer:** the content script finds
-   `#onetrust-reject-all-handler`, clicks it, and the banner is gone —
-   consent answered as "reject". (If no reject button existed, the banner
-   would be hidden after ~8s via the EasyList Cookie List selectors.)
+1. **Banner layer:** the content script finds the paired OneTrust reject
+   button inside `#onetrust-consent-sdk`, checks its whole label is a known
+   reject label, clicks it, and the banner is gone — consent answered as
+   "reject". (If no safe reject button existed, the banner would be hidden
+   after ~8s via the EasyList Cookie List selectors.)
 2. **Cleanup layer:** a first-party `_ga` cookie still gets set;
    `cookies.onChanged` classifies it as `analytics`, sees `refuse`, and deletes
    it.
@@ -225,6 +239,6 @@ This companion is separate from the extension, which has no network calls.
 | Want to… | Touch |
 |----------|-------|
 | Recognize more cookies / services | `KNOWN`, `PATTERNS`, `DOMAINS` in `cookie-db.js` |
-| Dismiss more cookie banners | `REJECT_SELECTORS` / `HIDE_SELECTORS` in `content.js`, or regenerate `banner-db.js` from the EasyList Cookie List |
+| Dismiss more cookie banners | `VENDOR_RULES` / `UNPAIRED_SELECTORS` / `HIDE_SELECTORS` in `content.js`, or regenerate `banner-db.js` from the EasyList Cookie List |
 | Change default allow/refuse | `DEFAULT_POLICY` in `storage.js` |
 | Add a lifetime "trackers blocked" total | persist a counter in `storage.js`, update in `background.js` |

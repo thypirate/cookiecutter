@@ -18,7 +18,7 @@ site's own cookie-consent banner**.
 | [`src/storage.js`](src/storage.js) | Persists your global policy, per-site overrides and the auto-reject switch; resolves the effective decision for a cookie. |
 | [`src/background.js`](src/background.js) | Service worker. Watches `cookies.onChanged` and removes refused cookies; sweeps existing ones when you change a setting. |
 | [`src/banner-db.js`](src/banner-db.js) | ~7,700 cookie-banner / privacy-notice hide selectors derived from the **EasyList Cookie List**. |
-| [`src/content.js`](src/content.js) | Content script that auto-clicks **"Reject all"** on cookie-consent banners (OneTrust, Cookiebot, Usercentrics, Didomi, Quantcast, CookieYes, Osano, Sourcepoint, TrustArc, iubenda…), falling back to hiding the banner using `banner-db.js`. Toggle in the popup. |
+| [`src/content.js`](src/content.js) | Content script that rejects cookie banners. It clicks a paired vendor reject button inside its own container, or an ordinary button only when its whole label is an allowed reject label and the surrounding panel clearly is a cookie-banner panel. When unsure it does not click. Falls back to hiding known banners using `banner-db.js` after ~8s. Toggle in the popup. |
 | [`src/popup.js`](src/popup.js) | The popup: lists the current site's cookies grouped by category with Allow / Refuse toggles. |
 | [`src/ai.js`](src/ai.js) | **Placeholder** AI assist for naming *unidentified* cookies. Always returns `null` and makes no network call. |
 
@@ -30,10 +30,14 @@ of them per-site from the popup.
 
 ## What it does on a page
 
-1. **Auto-reject the banner** — the content script clicks the CMP's "Reject
-   all" button (or any visible button whose text means reject), and after ~8s
-   hides known banners/notices via the EasyList Cookie List selectors if
-   nothing was clickable.
+1. **Auto-reject the banner** — the content script clicks a vendor's own
+   reject button inside its own banner container when its full label is a
+   known reject label (any supported language), or an ordinary button whose
+   full label is an allowed English reject label inside a panel with clear
+   cookie-banner wording and, for a generic dialog or fixed panel, a visible
+   Accept all / Accept all cookies choice. It never clicks accept and skips
+   uncertain cases. After ~8s it hides known banners/notices via the EasyList
+   Cookie List selectors if nothing was clickable.
 2. **Clean up cookies** — any cookie set in a refused category is deleted by
    the `cookies.onChanged` watcher; changing a setting sweeps existing cookies.
 
