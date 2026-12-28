@@ -72,20 +72,35 @@ Turns a raw cookie into a human explanation. It exports:
   | `analytics` | yes | refuse |
   | `advertising` | yes | refuse |
   | `social` | yes | refuse |
-  | `unknown` | yes | refuse |
+  | `unknown` | no | allow |
+
+  Unknown cookies stay unless the user explicitly refuses them.
 
 - **`classify(cookie)`** — the core function. It tries, in order:
-  1. **`KNOWN`** — an exact cookie-name table (e.g. `_ga` → Google Analytics,
-     `OptanonConsent` → OneTrust consent). Returns category + owner + description.
-  2. **`PATTERNS`** — name regexes for families (`_ga_*`, `_hj*`, `_iub*`,
-     LinkedIn `li_*`, generic `session`/`csrf`/`lang`…).
-  3. **`DOMAINS`** — if the name is unrecognized, the *setting domain* usually
+  1. **Scoped exact names** — names such as `IDE`, `test_cookie`, `li_at`,
+     `li_sugr`, `bscookie`, `bcookie`, `lidc`, `YSC`, `c_user`, `xs` and `ct0`
+     only count on their documented hosts (exact host or a dot-boundary
+     subdomain). On any other host the result is unknown at once and later
+     rules are not tried.
+  2. **`KNOWN`** — exact cookie-name table (e.g. `_ga` → Google Analytics,
+     `OptanonConsent` → OneTrust consent), using own properties only. Returns
+     category + owner + description.
+  3. **Protected name rules** — consent tools, security prefixes, session,
+     login and CSRF names, kept as necessary before vendor or loose guesses.
+  4. **Vendor rules** — confirmed case-sensitive whole-name patterns with
+     narrow limits (Google Analytics/Ads, Hotjar, Microsoft, Matomo, Mixpanel,
+     Amplitude, Pinterest, LinkedIn `li_sugr`, WordPress logged-in names).
+  5. **Loose name rules** — name regex guesses such as `criteo`, `segment`,
+     `heap`, `twitter`/`guest_id` and preference names.
+  6. **`DOMAINS`** — if the name is unrecognized, the *setting domain* usually
      reveals who it is (anything on `.doubleclick.net` → Google, advertising).
-     This also assigns a category.
-  4. Fallback → `unknown`.
+  7. Fallback → `unknown`.
 
   Every result carries an **`owner`** (the organization), resolved from the name
-  or, failing that, from the domain via `ownerForDomain()`.
+  or, failing that, from the domain via `ownerForDomain()`, plus a **`source`**
+  (`exact`, `vendor`, `pattern`, `domain` or `unknown`) and an **`inferred`**
+  flag. Only `pattern` and `domain` results are inferred, so the worker skips
+  guesses by default.
 
   > **Design choice:** consent-platform cookies (OneTrust, Cookiebot,
   > Usercentrics, Didomi, TrustArc, CookieYes, Quantcast, Osano, Sourcepoint,

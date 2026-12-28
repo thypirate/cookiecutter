@@ -24,9 +24,9 @@ site's own cookie-consent banner**.
 
 ## Categories
 
-`necessary` and `functional` are allowed by default. `analytics`,
-`advertising`, `social`, and `unknown` are **refused by default** — change any
-of them per-site from the popup.
+`necessary`, `functional`, and `unknown` are **kept by default**. `analytics`,
+`advertising`, and `social` are **refused by default** — change any of them
+per-site from the popup. Unknown cookies stay unless you explicitly refuse them.
 
 ## What it does on a page
 
