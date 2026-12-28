@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Cookie Guardian",
+  "version": "0.1.0",
+  "description": "See which cookies a site sets, what each one is for in plain language, and approve or refuse them by category.",
+  "permissions": ["cookies", "storage", "tabs", "declarativeNetRequest", "webRequest"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "src/background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["src/content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_popup": "src/popup.html",
+    "default_title": "Cookie Guardian"
+  },
+  "icons": {
+    "48": "src/icons/icon48.png",
+    "128": "src/icons/icon128.png"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "cookie-guardian@ricardo.dev",
+      "strict_min_version": "115.0"
+    }
+  }
+}
