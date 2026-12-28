@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
   "name": "Cookie Guardian",
-  "version": "0.1.0",
-  "description": "See which cookies a site sets, what each one is for in plain language, and approve or refuse them by category.",
-  "permissions": ["cookies", "storage", "tabs", "declarativeNetRequest", "webRequest"],
+  "version": "0.2.0",
+  "description": "See which cookies a site sets, what each one is for in plain language, approve or refuse them by category, and auto-reject cookie banners and privacy notices.",
+  "permissions": ["cookies", "storage", "tabs"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "src/background.js",
@@ -12,7 +12,7 @@
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["src/content.js"],
+      "js": ["src/banner-db.js", "src/content.js"],
       "run_at": "document_idle",
       "all_frames": true
     }

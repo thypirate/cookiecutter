@@ -4,7 +4,6 @@ import { describeCookie } from "./ai.js";
 import {
   getState,
   setSitePolicy,
-  setNetworkBlocking,
   setAutoReject,
   decisionFor,
   baseDomain,
@@ -13,14 +12,7 @@ import {
 const $content = document.getElementById("content");
 const $site = document.getElementById("site-label");
 const $status = document.getElementById("status");
-const $blockTrackers = document.getElementById("block-trackers");
 const $autoReject = document.getElementById("auto-reject");
-const $blockedCount = document.getElementById("blocked-count");
-
-$blockTrackers.addEventListener("change", async () => {
-  await setNetworkBlocking($blockTrackers.checked);
-  setStatus($blockTrackers.checked ? "Tracker blocking on." : "Tracker blocking off.");
-});
 
 $autoReject.addEventListener("change", async () => {
   await setAutoReject($autoReject.checked);
@@ -145,15 +137,6 @@ async function onDecide(domain, category, decision) {
   await refresh();
 }
 
-async function updateBlockedCount(tabId) {
-  if (tabId == null) return;
-  const res = await browser.runtime.sendMessage({ type: "getCount", tabId });
-  const n = res?.count || 0;
-  $blockedCount.textContent = n
-    ? `🚫 ${n} tracker request${n === 1 ? "" : "s"} blocked here`
-    : "No tracker requests blocked here yet";
-}
-
 async function refresh() {
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
   let domain = null;
@@ -165,12 +148,9 @@ async function refresh() {
   if (!domain) {
     $content.innerHTML = `<p class="hint">Open a normal web page to inspect its cookies.</p>`;
     $site.textContent = "—";
-    $blockedCount.textContent = "";
     return;
   }
-  await updateBlockedCount(tab.id);
   const state = await getState();
-  $blockTrackers.checked = state.networkBlocking;
   $autoReject.checked = state.autoReject;
   const cookies = (await browser.cookies.getAll({})).filter(
     (c) => baseDomain(c.domain) === domain

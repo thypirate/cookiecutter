@@ -16,24 +16,13 @@ export async function getState() {
   const {
     policy = {},
     sites = {},
-    networkBlocking = true,
     autoReject = true,
-  } = await browser.storage.local.get([
-    "policy",
-    "sites",
-    "networkBlocking",
-    "autoReject",
-  ]);
+  } = await browser.storage.local.get(["policy", "sites", "autoReject"]);
   return {
     policy: { ...DEFAULT_POLICY, ...policy },
     sites,
-    networkBlocking,
     autoReject,
   };
-}
-
-export async function setNetworkBlocking(on) {
-  await browser.storage.local.set({ networkBlocking: !!on });
 }
 
 export async function setAutoReject(on) {

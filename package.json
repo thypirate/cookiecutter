@@ -1,0 +1,10 @@
+{
+  "name": "cookie-guardian",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser extension: explain, approve/refuse and auto-reject cookies and consent banners.",
+  "scripts": {
+    "test": "node --test 'test/*.test.mjs'"
+  }
+}

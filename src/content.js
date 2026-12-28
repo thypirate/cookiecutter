@@ -34,6 +34,13 @@
     "._brlbs-refuse-btn", // Borlabs
     "#cookiescript_reject", // CookieScript
     ".cc-nb-reject", // Termly/cookieconsent variants
+    "#truste-consent-required", // TrustArc
+    ".trustarc-decline-btn",
+    ".iubenda-cs-reject-btn", // iubenda
+    ".fc-cta-do-not-consent", // Google Funding Choices
+    "#tarteaucitronAllDenied2", // tarteaucitron.js
+    ".cmpboxbtnno", // consentmanager.net
+    "[data-cc-action='reject']", // cookieconsent v3
   ];
 
   // Container elements to hide if no reject button could be clicked.
@@ -122,10 +129,22 @@
     return false;
   }
 
+  // EasyList Cookie List generic hide selectors (loaded by banner-db.js),
+  // batched into combined selectors so the one-shot fallback stays fast.
+  const EASYLIST_HIDE = (() => {
+    const list = globalThis.__CG_EASYLIST_HIDE;
+    if (!Array.isArray(list)) return [];
+    const chunks = [];
+    for (let i = 0; i < list.length; i += 400) {
+      chunks.push(list.slice(i, i + 400).join(","));
+    }
+    return chunks;
+  })();
+
   function hideKnownBanners() {
     let hid = false;
     for (const root of allRoots(document)) {
-      for (const sel of HIDE_SELECTORS) {
+      for (const sel of [...HIDE_SELECTORS, ...EASYLIST_HIDE]) {
         let nodes;
         try {
           nodes = root.querySelectorAll(sel);

@@ -35,12 +35,6 @@ header h1 { margin: 0; font-size: 15px; }
   cursor: pointer;
 }
 .block-toggle input { width: 15px; height: 15px; accent-color: var(--allow); }
-.blocked-count {
-  margin: 6px 0 0;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--refuse);
-}
 
 main { max-height: 420px; overflow-y: auto; padding: 6px 0; }
 

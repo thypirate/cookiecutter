@@ -7,7 +7,8 @@ a cookie travels from "set by a site" to "explained, decided on, and enforced."
 
 ## 1. Big picture
 
-Cookie Guardian protects you in **two layers**:
+Cookie Guardian is scoped to **cookies, cookie banners, and privacy
+notices** — nothing else (no network-level blocking):
 
 ```
                 ┌─────────────────────────────────────────────┐
@@ -15,24 +16,24 @@ Cookie Guardian protects you in **two layers**:
                 │  global policy  +  per-site overrides       │
                 │        (chrome.storage.local)               │
                 └───────────────┬─────────────────────────────┘
-                                │ read by both
+                                │
               ┌─────────────────┴──────────────────┐
               ▼                                     ▼
-   LAYER 1: BLOCK (before load)          LAYER 2: CLEAN UP (after set)
-   declarativeNetRequest rules           cookies.onChanged listener
-   stop tracker *requests*               deletes refused *cookies*
-              │                                     │
-              ▼                                     ▼
-   webRequest observer counts            popup shows what's present
-   blocked requests → badge              + Allow/Refuse toggles
+   BANNERS (in the page)                 COOKIES (in the jar)
+   content script auto-clicks            cookies.onChanged listener
+   "Reject all" / hides notices          deletes refused cookies
+   (EasyList Cookie List selectors)                 │
+                                                    ▼
+                                         popup shows what's present
+                                         + Allow/Refuse toggles
 ```
 
-- **Layer 1 (block)** stops a tracker from loading at all.
-- **Layer 2 (clean up)** deletes any cookie that still slips through in a
-  refused category.
+- **Banner layer** answers the site's consent popup for you (reject) or hides
+  the privacy notice.
+- **Cookie layer** deletes any cookie that gets set in a refused category.
 
-Everything is driven by one shared decision model so the popup, the network
-rules, and the cookie cleanup never disagree.
+Both are driven by one shared decision model so the popup and the cleanup
+never disagree.
 
 ---
 
@@ -41,8 +42,7 @@ rules, and the cookie cleanup never disagree.
 ### `manifest.json` — the wiring
 Manifest V3. Declares:
 - **Permissions:** `cookies` (read/delete), `storage` (save decisions),
-  `tabs` (know the active site), `declarativeNetRequest` (block requests),
-  `webRequest` (observe + count), and `<all_urls>` host access.
+  `tabs` (know the active site), and `<all_urls>` host access.
 - **Background:** an ES-module service worker (`src/background.js`).
 - **Action:** the toolbar popup (`src/popup.html`).
 - **`browser_specific_settings.gecko`:** lets the same build load in Firefox.
@@ -91,42 +91,33 @@ Turns a raw cookie into a human explanation. It exports:
   > all **`necessary`** — refusing the cookie that *remembers your refusal*
   > would be counterproductive.
 
-### `src/trackers.js` — the network blocklist
-A list of dedicated tracker **request hosts** (not cookie names), each tagged
-with `category` + `owner`. Used only by the blocking layer. Exports:
-- **`TRACKERS`** — the array.
-- **`BLOCKABLE`** — which categories can be network-blocked (`analytics`,
-  `advertising`, `social`).
-- **`domainsForCategory(cat)`** — hosts to put in a block rule.
-- **`trackerCategory(host)`** — which category a request host belongs to (or
-  null); matches subdomains too.
-- **`trackerUrlPatterns()`** — match patterns to scope the counting listener.
-
-> Hosts are scoped to avoid breakage: we block `facebook.net` (the Pixel) but
-> not `facebook.com` (login); `bat.bing.com` but not `www.bing.com`; and we
-> deliberately leave YouTube/Vimeo out so embeds keep working.
+### `src/banner-db.js` — the banner list (EasyList Cookie List)
+A generated, plain content script that defines `globalThis.__CG_EASYLIST_HIDE`:
+~7,700 cookie-banner / privacy-notice **hide selectors** derived from
+`easylist_cookie_general_hide.txt` in the EasyList repository, filtered to
+simple banner-container id/class rules. Loaded before `content.js` (see
+`manifest.json`), which uses it in its hide fallback. Regenerate it from a
+fresh copy of the EasyList file to update.
 
 ### `src/storage.js` — the decision model
 The single source of truth, persisted in `chrome.storage.local`.
 
 - **`DEFAULT_POLICY`** — the global default decision per category.
-- **`getState()`** → `{ policy, sites, networkBlocking }`.
+- **`getState()`** → `{ policy, sites, autoReject }`.
   - `policy` — global decision per category.
   - `sites` — per-domain overrides, e.g. `{ "example.com": { analytics: "allow" } }`.
-  - `networkBlocking` — the master on/off switch (default `true`).
-- **`setGlobalPolicy / setSitePolicy / clearSitePolicy / setNetworkBlocking`** —
+  - `autoReject` — the banner auto-reject switch (default `true`).
+- **`setGlobalPolicy / setSitePolicy / clearSitePolicy / setAutoReject`** —
   mutators.
 - **`decisionFor(state, domain, category)`** — resolves the effective decision:
   **a per-site override wins over the global policy.** This one function is
-  consulted by all three subsystems.
+  consulted by both the popup and the cleanup worker.
 - **`baseDomain(host)`** — reduces `.foo.example.co.uk` to its registrable base
   (`example.co.uk`) so cookies and rules group per real site. (Simplified
   public-suffix handling — good enough for normal sites.)
 
 ### `src/background.js` — the engine (service worker)
-Does three jobs:
-
-**(a) Clean up refused cookies.**
+One job: **clean up refused cookies.**
 ```js
 browser.cookies.onChanged.addListener(({ cookie, removed, cause }) => { ... });
 ```
@@ -135,34 +126,6 @@ if the decision is `refuse`, calls `cookies.remove()`. The `sweep(domain)`
 function does the same across all existing cookies for a site (triggered by the
 popup when you change a setting, so choices apply retroactively).
 
-**(b) Block tracker requests.**
-`buildRules(state)` converts your decisions into `declarativeNetRequest` rules:
-- Category **refused globally** → a `block` rule for its tracker hosts
-  everywhere, plus `allow` exceptions (priority 2) for sites you explicitly
-  allowed.
-- Category **allowed globally** → a `block` rule scoped (via `initiatorDomains`)
-  only to sites that refuse it.
-
-`rebuildBlockRules()` swaps the dynamic rule set whenever storage changes, on
-install, and on startup. It feature-detects `declarativeNetRequest` so it
-no-ops gracefully where unsupported.
-
-**(c) Count blocks for the badge (Privacy Badger style).**
-declarativeNetRequest blocks silently, so to *show* a number we **observe** the
-same requests with a non-blocking `webRequest.onBeforeRequest` listener
-(filtered to `trackerUrlPatterns()`):
-```
-request to tracker host
-   → trackerCategory(host)
-   → decisionFor(cachedState, initiatorSite, category) === "refuse"?
-       → tabCounts[tabId]++  →  action.setBadgeText({ tabId, ... })
-```
-- `cachedState` is an in-memory copy of the policy, refreshed on every storage
-  change, so the synchronous listener stays fast.
-- `initiatorSite(details)` finds the document that made the request across
-  browsers (`initiator` on Chrome, `originUrl`/`documentUrl` on Firefox).
-- Counts reset on navigation (`tabs.onUpdated` with a new URL) and clear on tab
-  close. A `getCount` message lets the popup read the live number.
 
 ### `src/content.js` — auto-reject cookie banners
 A content script injected into every page/frame (`all_frames: true`). When the
@@ -172,8 +135,9 @@ popup:
    Didomi, Quantcast, CookieYes, Osano, Termly, Sourcepoint, Complianz…).
 2. **Text fallback** — click any visible button whose text means "reject"
    (and never one that says accept/agree).
-3. **Hide fallback** — after ~8s, hide known banner containers and restore page
-   scroll if nothing was clickable.
+3. **Hide fallback** — after ~8s, hide known banner containers — the curated
+   CMP list plus the ~7,700 EasyList Cookie List selectors from
+   `banner-db.js` — and restore page scroll if nothing was clickable.
 
 It uses a `MutationObserver` + short poll (banners load late) and a recursive
 root walker that pierces **shadow DOM**. Reads `autoReject` from storage; toggle
@@ -194,39 +158,37 @@ What you see when you click the toolbar icon.
 
 `popup.js` flow on open (`refresh()`):
 1. Find the active tab and its `baseDomain`.
-2. Read the blocked-tracker count (`getCount` message) → header line.
-3. Load `getState()`, set the "Block tracker requests" checkbox.
-4. `cookies.getAll()`, keep those whose `baseDomain` matches the site,
+2. Load `getState()`, set the "Auto-reject website cookie banners" checkbox.
+3. `cookies.getAll()`, keep those whose `baseDomain` matches the site,
    `groupByCategory()` via `classify()`.
-5. `enrichUnknown()` — hand any `unknown` cookies to the AI placeholder (no-op
+4. `enrichUnknown()` — hand any `unknown` cookies to the AI placeholder (no-op
    today).
-6. `render()` — one section per category with a count, blurb, **Allow/Refuse**
+5. `render()` — one section per category with a count, blurb, **Allow/Refuse**
    toggle, and each cookie's name, description, and `🏢 owner`.
 
 When you click a toggle, `onDecide()` saves a per-site policy via
 `setSitePolicy()`; refusing also sends a `sweep` message to delete matching
-cookies now. Changing the master checkbox calls `setNetworkBlocking()`. Either
-write triggers `storage.onChanged` in the worker, which rebuilds the block rules.
+cookies now. The checkbox calls `setAutoReject()`, read by the content script
+on the next page load.
 
 ---
 
 ## 3. End-to-end example
 
-You visit `news.example.com`, which loads Google Analytics and a Meta Pixel.
+You visit `news.example.com`, which shows a OneTrust consent banner and sets
+an analytics cookie.
 
-1. **Block layer:** `analytics` and `advertising` are refused by default, so DNR
-   rules already block requests to `google-analytics.com` and `facebook.net`.
-   They never load.
-2. **Counter:** the `webRequest` observer sees those two blocked requests,
-   increments the tab counter, and the toolbar badge shows **2**.
-3. **Cleanup layer:** if some first-party analytics cookie still gets set,
+1. **Banner layer:** the content script finds
+   `#onetrust-reject-all-handler`, clicks it, and the banner is gone —
+   consent answered as "reject". (If no reject button existed, the banner
+   would be hidden after ~8s via the EasyList Cookie List selectors.)
+2. **Cleanup layer:** a first-party `_ga` cookie still gets set;
    `cookies.onChanged` classifies it as `analytics`, sees `refuse`, and deletes
    it.
-4. **Popup:** you open it and see the cookies grouped by category, each with a
-   plain-language description and the owning organization, plus
-   "🚫 2 tracker requests blocked here." You flip **Analytics → Allow** for this
-   site; the override is saved, GA is allowed here from now on, and existing
-   refused cookies are swept.
+3. **Popup:** you open it and see the cookies grouped by category, each with a
+   plain-language description and the owning organization. You flip
+   **Analytics → Allow** for this site; the override is saved and applies from
+   now on.
 
 ---
 
@@ -268,8 +230,7 @@ labels individual unidentified *cookies*.
 | Want to… | Touch |
 |----------|-------|
 | Recognize more cookies / services | `KNOWN`, `PATTERNS`, `DOMAINS` in `cookie-db.js` |
-| Block more tracker endpoints | `TRACKERS` in `trackers.js` |
-| Dismiss more cookie banners | `REJECT_SELECTORS` / `HIDE_SELECTORS` in `content.js` |
+| Dismiss more cookie banners | `REJECT_SELECTORS` / `HIDE_SELECTORS` in `content.js`, or regenerate `banner-db.js` from the EasyList Cookie List |
 | Change default allow/refuse | `DEFAULT_POLICY` in `storage.js` |
 | Label unidentified cookies with AI | implement `callModel()` in `ai.js` |
 | Explain policy pages with AI | the `policy-explainer-mcp` companion server |
