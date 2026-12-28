@@ -1,0 +1,15 @@
+node_modules/
+dist/
+*.zip
+*.xpi
+.DS_Store
+
+# Local config and secrets
+.env
+.env.*
+!.env.example
+*.pem
+
+# Local agent notes. Never commit these files.
+handoff.md
+scratchpad.md

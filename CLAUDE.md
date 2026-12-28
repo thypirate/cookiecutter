@@ -1,0 +1,61 @@
+# CLAUDE.md
+
+@AGENTS.md
+
+The import above loads the shared rules for every agent. Edit them in `AGENTS.md`, not here.
+
+Read `handoff.md` first and keep it updated. The rules are under "Handoff" in `AGENTS.md`.
+
+Your role is to plan. Freebuff or OpenCode implements; the handoff names which one. Do not implement unless I ask you directly. Codex refines and reviews. The steps are under "Workflow" in `AGENTS.md`.
+
+## Commands
+
+```bash
+npm test                                            # all tests; no install needed
+node --test test/banner.test.mjs                    # one file
+node --test --test-name-pattern="sweep" test/*.mjs  # tests that match a name
+./secret-check.sh .                                 # one known false hit, see AGENTS.md
+```
+
+There are no dependencies, no build step and no linter. The browser loads this folder as it is.
+
+To load it by hand, open `chrome://extensions`, turn on Developer mode, choose "Load unpacked" and pick this folder. Reload the extension after a change, then reload the page.
+
+## Architecture
+
+Manifest V3. There are three separate contexts:
+
+| Context | Files | Module type |
+|---|---|---|
+| Service worker | `src/background.js` | ES module |
+| Popup | `src/popup.html`, `src/popup.js`, `src/popup.css` | ES module |
+| Every page and frame | `src/banner-db.js`, then `src/content.js` | Classic scripts. `import` does not work here. |
+
+**Cookies:** `cookies.onChanged` → `classify()` in `src/cookie-db.js` → `decisionFor()` in `src/storage.js` → delete if refused. The popup sends `{type: "sweep", domain}` to apply a new choice to stored cookies.
+
+**`classify()`** tries `KNOWN` (exact name), `PATTERNS` (name regex, first match wins), then `DOMAINS`. A `DOMAINS` match sets `inferred: true`, and those cookies are never deleted.
+
+**Banners:** `src/content.js` tries `REJECT_SELECTORS`, then button text, for 8 seconds. After that it hides known banners, using `globalThis.__CG_EASYLIST_HIDE` from `src/banner-db.js`. Hiding a banner does not reject anything.
+
+**Storage** (`storage.local`): `policy` (per category), `sites` (per domain, wins over `policy`), `autoReject`.
+
+`src/ai.js` is a stub that returns `null`. `ARCHITECTURE.md` has the long explanation of each file.
+
+## Traps
+
+- `onChanged` gives the domain that set the cookie, not the page the user is on. A per-site choice therefore does not cover third-party cookies.
+- The cookies API ignores partitioned cookies unless you pass `partitionKey`.
+- Overwriting a cookie fires two events: a removal with cause `overwrite`, then a write with cause `explicit`. Act on the second one only.
+- `ACCEPT_TEXT` is checked before `REJECT_TEXT`, so it also blocks "Continue without accepting" and "Disagree".
+- `PATTERNS` is ordered. A broad regex placed early takes over names that belong to later ones.
+- Cookie names come from websites. Put them in the page with `textContent`, never `innerHTML`.
+- `test/helpers.mjs` must load before any `src` module. It installs the fake `chrome` object.
+- The tests use a fake DOM and a fake cookie jar. They passed while the real extension clicked wrong buttons, so also check banner and cookie changes in a real browser.
+
+## Conventions
+
+- Plain JavaScript with no runtime dependencies.
+- Import `browser` from `src/browser.js` in modules. Do not use `chrome.*` directly.
+- Keep the version the same in `manifest.json` and `package.json`.
+- Each new selector or cookie rule needs one test that it matches and one that it leaves a similar, harmless case alone.
+- Update `README.md` and `ARCHITECTURE.md` when behaviour changes.
