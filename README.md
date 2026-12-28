@@ -20,7 +20,7 @@ site's own cookie-consent banner**.
 | [`src/banner-db.js`](src/banner-db.js) | ~7,700 cookie-banner / privacy-notice hide selectors derived from the **EasyList Cookie List**. |
 | [`src/content.js`](src/content.js) | Content script that auto-clicks **"Reject all"** on cookie-consent banners (OneTrust, Cookiebot, Usercentrics, Didomi, Quantcast, CookieYes, Osano, Sourcepoint, TrustArc, iubenda…), falling back to hiding the banner using `banner-db.js`. Toggle in the popup. |
 | [`src/popup.js`](src/popup.js) | The popup: lists the current site's cookies grouped by category with Allow / Refuse toggles. |
-| [`src/ai.js`](src/ai.js) | **Placeholder** AI assist for naming *unidentified* cookies. Disabled (returns `null`) until you wire in a model. |
+| [`src/ai.js`](src/ai.js) | **Placeholder** AI assist for naming *unidentified* cookies. Always returns `null` and makes no network call. |
 
 ## Categories
 
@@ -46,12 +46,12 @@ simple banner-container id/class selectors. The generator script is missing
 from this repository. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 for attribution and the CC BY-SA 3.0 licence.
 
-## AI (placeholder)
+## Licence
 
-Cookies the static database can't recognize land in **Unidentified**.
-[`src/ai.js`](src/ai.js) is stubbed to optionally hand those to a model that
-returns a category + description (shown with an `AI` badge). It does nothing
-today; `buildPrompt()` and `callModel()` are the two functions to implement.
+The code is licensed under the [MIT licence](LICENSE). The EasyList Cookie List
+selectors in `src/banner-db.js` are licensed under
+[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/); see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for attribution and details.
 
 ## Load it locally
 

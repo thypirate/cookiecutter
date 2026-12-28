@@ -5,9 +5,7 @@
 // plain-language description.
 //
 // This is intentionally a stub so the extension works fully offline today.
-// To make it real, fill in callModel() with an actual request and flip the
-// `enabled` flag in settings. Keep the prompt strict so the model only ever
-// returns one of the known categories.
+// It makes no network call.
 
 import { CATEGORIES } from "./cookie-db.js";
 
@@ -32,24 +30,12 @@ export async function describeCookie({ name, domain }) {
   return result;
 }
 
-// --- Replace everything below to enable real AI ------------------------------
-
 async function callModel(_cookie) {
   // PLACEHOLDER: no network call is made. Returns null so the UI falls back to
   // the cautious "Unidentified" treatment.
-  //
-  // Sketch of a real implementation:
-  //
-  //   const prompt = buildPrompt(_cookie);
-  //   const res = await fetch(ENDPOINT, { method: "POST", body: ... });
-  //   const { category, desc } = parse(res);
-  //   if (!ALLOWED.includes(category)) return null;
-  //   return { category, desc };
-  //
   return null;
 }
 
-// Kept here so the eventual implementation has a ready-made, constrained prompt.
 export function buildPrompt({ name, domain }) {
   return [
     "You classify browser cookies for a privacy tool.",

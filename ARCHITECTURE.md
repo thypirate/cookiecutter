@@ -41,10 +41,12 @@ never disagree.
 
 ### `manifest.json` — the wiring
 Manifest V3. Declares:
-- **Permissions:** `cookies` (read/delete), `storage` (save decisions),
-  `tabs` (know the active site), and `<all_urls>` host access.
+- **Permissions:** `cookies` (read/delete), `storage` (save decisions), and
+  `<all_urls>` host access (also exposes the active tab URL without `tabs`).
 - **Background:** an ES-module service worker (`src/background.js`).
 - **Action:** the toolbar popup (`src/popup.html`).
+- **CSP:** `content_security_policy.extension_pages` only allows self-hosted
+  scripts, styles and images, and blocks connections and form submissions.
 - **`browser_specific_settings.gecko`:** lets the same build load in Firefox.
 
 ### `src/browser.js` — cross-browser shim
@@ -143,15 +145,14 @@ It uses a `MutationObserver` + short poll (banners load late) and a recursive
 root walker that pierces **shadow DOM**. Reads `autoReject` from storage; toggle
 lives in the popup.
 
-### `src/ai.js` — optional AI assist (placeholder)
-For cookies that land in `unknown`, this *would* ask a model to guess a category
-and write a one-line description. Today it's a **stub**: `callModel()` returns
-`null`, so the extension is fully offline and the UI keeps the cautious
+### `src/ai.js` — disabled AI assist stub
+For cookies that land in `unknown`, this is a **stub**: `callModel()` returns
+`null`, so the extension works offline and the UI keeps the cautious
 "Unidentified" treatment.
 - `describeCookie({ name, domain })` — entry point, with an in-memory cache.
-- `buildPrompt()` — a ready, category-constrained prompt that sends **only the
-  cookie name + domain, never its value** (important for a privacy tool).
-- To enable: implement `callModel()` to return `{ category, desc, owner }`.
+- `buildPrompt()` — currently unused. It only formats the cookie name and
+  domain, never the cookie value.
+- No network call is present or configured.
 
 ### `src/popup.{html,css,js}` — the UI
 What you see when you click the toolbar icon.
@@ -215,13 +216,7 @@ Internals: `src/policy.js` fetches + strips HTML and extracts links;
 registers the tools over stdio. Link extraction and fetching work without a key;
 only `explain_policy` needs `OPENAI_API_KEY`.
 
-**Why MCP and not inside the extension:** a browser extension can't speak MCP
-(stdio/SSE) directly. The core logic in `policy.js` / `explain.js` is
-transport-agnostic, so the planned bridge is a tiny HTTP endpoint
-(`POST /explain { url }`) wrapping the same functions, which the extension's
-popup would call to show the explanation alongside a site's cookies. This is
-distinct from the in-extension [`src/ai.js`](src/ai.js) placeholder, which only
-labels individual unidentified *cookies*.
+This companion is separate from the extension, which has no network calls.
 
 ---
 
@@ -232,6 +227,4 @@ labels individual unidentified *cookies*.
 | Recognize more cookies / services | `KNOWN`, `PATTERNS`, `DOMAINS` in `cookie-db.js` |
 | Dismiss more cookie banners | `REJECT_SELECTORS` / `HIDE_SELECTORS` in `content.js`, or regenerate `banner-db.js` from the EasyList Cookie List |
 | Change default allow/refuse | `DEFAULT_POLICY` in `storage.js` |
-| Label unidentified cookies with AI | implement `callModel()` in `ai.js` |
-| Explain policy pages with AI | the `policy-explainer-mcp` companion server |
 | Add a lifetime "trackers blocked" total | persist a counter in `storage.js`, update in `background.js` |

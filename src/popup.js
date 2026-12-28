@@ -15,6 +15,7 @@ const $status = document.getElementById("status");
 const $autoReject = document.getElementById("auto-reject");
 
 $autoReject.addEventListener("change", async () => {
+  if ($autoReject.disabled) return;
   await setAutoReject($autoReject.checked);
   setStatus($autoReject.checked ? "Auto-reject on (reload pages)." : "Auto-reject off.");
 });
@@ -138,10 +139,17 @@ async function onDecide(domain, category, decision) {
 }
 
 async function refresh() {
-  const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+  $autoReject.disabled = true;
   let domain = null;
   try {
-    domain = tab?.url ? baseDomain(new URL(tab.url).hostname) : null;
+    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+    const rawUrl = typeof tab?.url === "string" ? tab.url : "";
+    if (rawUrl) {
+      const url = new URL(rawUrl);
+      if (url.protocol === "http:" || url.protocol === "https:") {
+        domain = baseDomain(url.hostname);
+      }
+    }
   } catch {
     domain = null;
   }
@@ -152,6 +160,7 @@ async function refresh() {
   }
   const state = await getState();
   $autoReject.checked = state.autoReject;
+  $autoReject.disabled = false;
   const cookies = (await browser.cookies.getAll({})).filter(
     (c) => baseDomain(c.domain) === domain
   );
