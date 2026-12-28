@@ -41,9 +41,10 @@ of them per-site from the popup.
 
 `src/banner-db.js` is generated from
 `easylist_cookie_general_hide.txt` in the
-[EasyList repository](https://github.com/easylist/easylist) (GPL-3.0 /
-CC BY-SA), filtered to simple banner-container id/class selectors. Re-run the
-filter against a fresh copy of the file to refresh it.
+[EasyList repository](https://github.com/easylist/easylist), filtered to
+simple banner-container id/class selectors. The generator script is missing
+from this repository. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+for attribution and the CC BY-SA 3.0 licence.
 
 ## AI (placeholder)
 
