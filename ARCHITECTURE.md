@@ -150,13 +150,22 @@ popup using two paths that share one safety check:
    vendor control may be a link, with no href or a same-page `#`), visible,
    enabled, not inert, on-screen and not nested interactive. Accept labels are
    never clicked.
-4. **Hide fallback** — after ~8s, hide known banner containers — the curated
-   CMP list plus the ~7,700 EasyList Cookie List selectors from
-   `banner-db.js` — and restore page scroll if nothing was clickable.
+4. **Hide fallback** — after 8 seconds of visible time, hide known banner
+   containers — the curated CMP list plus the ~7,700 EasyList Cookie List
+   selectors from `banner-db.js` — if nothing was clicked. It skips protected
+   privacy notices and everything around or inside them, plus main content
+   wrappers, across open shadow roots. It never changes page scroll, so a site
+   that locked scrolling for its banner may stay locked after hiding.
 
-It uses a `MutationObserver` + short poll (banners load late) and a recursive
-root walker that pierces **shadow DOM**. Reads `autoReject` from storage; toggle
-lives in the popup.
+It uses a `MutationObserver` + short poll only while `document.visibilityState`
+is `visible` and a recursive root walker that pierces **shadow DOM**. The 8 s
+timer counts visible time only; it pauses while hidden and resumes with the
+time left.
+It listens to `storage.onChanged` before the first promise read of `autoReject`
+(a missing value means on, a failed read does nothing), and turning the switch
+off stops all clicking, hiding, timers, observers and listeners at once.
+Toggling it on needs a page reload. It clicks at most once per document and
+never hides after a click. Toggle lives in the popup.
 
 ### `src/ai.js` — disabled AI assist stub
 For cookies that land in `unknown`, this is a **stub**: `callModel()` returns
@@ -196,7 +205,7 @@ an analytics cookie.
    button inside `#onetrust-consent-sdk`, checks its whole label is a known
    reject label, clicks it, and the banner is gone — consent answered as
    "reject". (If no safe reject button existed, the banner would be hidden
-   after ~8s via the EasyList Cookie List selectors.)
+   after 8 seconds of visible time via the EasyList Cookie List selectors.)
 2. **Cleanup layer:** a first-party `_ga` cookie still gets set;
    `cookies.onChanged` classifies it as `analytics`, sees `refuse`, and deletes
    it.

@@ -18,7 +18,7 @@ site's own cookie-consent banner**.
 | [`src/storage.js`](src/storage.js) | Persists your global policy, per-site overrides and the auto-reject switch; resolves the effective decision for a cookie. |
 | [`src/background.js`](src/background.js) | Service worker. Watches `cookies.onChanged` and removes refused cookies; sweeps existing ones when you change a setting. |
 | [`src/banner-db.js`](src/banner-db.js) | ~7,700 cookie-banner / privacy-notice hide selectors derived from the **EasyList Cookie List**. |
-| [`src/content.js`](src/content.js) | Content script that rejects cookie banners. It clicks a paired vendor reject button inside its own container, or an ordinary button only when its whole label is an allowed reject label and the surrounding panel clearly is a cookie-banner panel. When unsure it does not click. Falls back to hiding known banners using `banner-db.js` after ~8s. Toggle in the popup. |
+| [`src/content.js`](src/content.js) | Content script that rejects cookie banners. It clicks a paired vendor reject button inside its own container, or an ordinary button only when its whole label is an allowed reject label and the surrounding panel clearly is a cookie-banner panel. When unsure it does not click. It runs only while the tab is visible; after 8 visible seconds with nothing clickable it hides known banners using `banner-db.js`. Toggle in the popup. |
 | [`src/popup.js`](src/popup.js) | The popup: lists the current site's cookies grouped by category with Allow / Refuse toggles. |
 | [`src/ai.js`](src/ai.js) | **Placeholder** AI assist for naming *unidentified* cookies. Always returns `null` and makes no network call. |
 
@@ -36,8 +36,12 @@ of them per-site from the popup.
    full label is an allowed English reject label inside a panel with clear
    cookie-banner wording and, for a generic dialog or fixed panel, a visible
    Accept all / Accept all cookies choice. It never clicks accept and skips
-   uncertain cases. After ~8s it hides known banners/notices via the EasyList
-   Cookie List selectors if nothing was clickable.
+   uncertain cases. It only works while the tab is visible, and the 8 seconds
+   count visible time only. If nothing was clickable, it hides known
+   banners/notices via the EasyList Cookie List selectors, skipping protected
+   privacy notices and main content. Turning the switch off stops it at once.
+   It never changes page scroll: a site that locked scrolling for its banner
+   may stay locked after the banner is hidden.
 2. **Clean up cookies** — any cookie set in a refused category is deleted by
    the `cookies.onChanged` watcher; changing a setting sweeps existing cookies.
 

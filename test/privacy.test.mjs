@@ -825,8 +825,11 @@ function runContentVm({ autoReject, buttons = [], bannerNodes = [] }) {
     parentNode: null,
     baseURI: "https://privacy.test/page",
     URL: "https://privacy.test/page",
+    visibilityState: "visible",
     documentElement: { style: { removeProperty() {} } },
     body: { style: { removeProperty() {} } },
+    addEventListener() {},
+    removeEventListener() {},
     querySelector() {
       return null;
     },
@@ -878,7 +881,30 @@ function runContentVm({ autoReject, buttons = [], bannerNodes = [] }) {
     },
     console,
     chrome: {
-      storage: { local: { get: (_k, cb) => cb({ autoReject }) } },
+      storage: {
+        onChanged: {
+          addListener() {},
+          removeListener() {},
+        },
+        local: {
+          get: (_k, cb) => {
+            const result = autoReject === undefined ? {} : { autoReject };
+            if (typeof cb === "function") {
+              cb(result);
+              return;
+            }
+            return {
+              then(onFulfilled, onRejected) {
+                try {
+                  if (typeof onFulfilled === "function") onFulfilled(result);
+                } catch (error) {
+                  if (typeof onRejected === "function") onRejected(error);
+                }
+              },
+            };
+          },
+        },
+      },
     },
     fetch: sinkError("fetch"),
     XMLHttpRequest: sinkError("XMLHttpRequest"),

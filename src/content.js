@@ -745,8 +745,61 @@
     return chunks;
   })();
 
+  const PROTECTED_NOTICE_SELECTORS = [
+    "#alert-privacy-update",
+    "#privacy-policy-updated",
+    "#privacyNoticeUpdate",
+    "#privacy-policy-notice",
+    ".privacy-policy-notice",
+    ".privacy-policy-notice-bar",
+    "#privacy-alert",
+    "#privacy-alert-blur",
+    ".privacy-alert",
+    ".rhweb-overlay-cookie-change",
+  ];
+  const MAIN_CONTENT_TAGS = new Set(["html", "body", "main", "article"]);
+
+  function isProtectedNotice(el) {
+    return isElement(el) && matchesAny(el, PROTECTED_NOTICE_SELECTORS);
+  }
+
+  function isMainContent(el) {
+    if (!isElement(el)) return false;
+    if (MAIN_CONTENT_TAGS.has(tagOf(el))) return true;
+    return (attr(el, "role") || "").trim().toLowerCase() === "main";
+  }
+
+  function subtreeMatches(root, predicate) {
+    if (!root) return false;
+    if (root.nodeType === 1) {
+      if (predicate(root)) return true;
+      if (root.shadowRoot && subtreeMatches(root.shadowRoot, predicate)) {
+        return true;
+      }
+    }
+    for (const child of root.childNodes || []) {
+      if (child.nodeType === 1 && subtreeMatches(child, predicate)) return true;
+    }
+    return false;
+  }
+
+  function shouldSkipHide(el) {
+    if (!isElement(el)) return true;
+    if (isMainContent(el)) return true;
+    if (subtreeMatches(el, isMainContent)) return true;
+    let node = el;
+    while (node && node.nodeType !== 9) {
+      if (isElement(node) && isProtectedNotice(node)) return true;
+      node = parentOf(node);
+    }
+    if (subtreeMatches(el, isProtectedNotice)) return true;
+    return false;
+  }
+
   function hideKnownBanners() {
+    if (clickedOnce) return false;
     let hid = false;
+    const seen = new Set();
     for (const root of allRoots(document)) {
       for (const sel of [...HIDE_SELECTORS, ...EASYLIST_HIDE]) {
         let nodes;
@@ -756,53 +809,227 @@
           continue;
         }
         for (const el of nodes) {
+          if (!isElement(el) || seen.has(el)) continue;
+          seen.add(el);
+          if (shouldSkipHide(el)) continue;
           el.style.setProperty("display", "none", "important");
           hid = true;
         }
       }
     }
-    // Many CMPs also lock page scroll; restore it.
-    if (hid) {
-      document.documentElement.style.removeProperty("overflow");
-      document.body && document.body.style.removeProperty("overflow");
-    }
     return hid;
   }
 
-  function run() {
-    let done = false;
-    const finish = () => {
-      done = true;
-      observer.disconnect();
-      clearInterval(poll);
-      clearTimeout(stop);
-    };
+  const TOTAL_VISIBLE_MS = 8000;
+  const POLL_MS = 400;
 
-    const attempt = () => {
-      if (done) return;
-      if (clickReject()) finish();
-    };
+  let sessionEnded = false;
+  let initialReadDone = false;
+  let initialOverrideSet = false;
+  let initialOverrideValue = false;
+  let storageListener = null;
+  let visibilityListener = null;
+  let runningVisible = false;
+  let remainingVisible = TOTAL_VISIBLE_MS;
+  let visibleSince = 0;
+  let observer = null;
+  let pollTimer = null;
+  let deadlineTimer = null;
 
-    // Re-check as the banner is injected/changes.
-    const observer = new MutationObserver(attempt);
-    observer.observe(document.documentElement, { childList: true, subtree: true });
-
-    // Also poll briefly (some CMPs render in stages).
-    const poll = setInterval(attempt, 400);
-
-    // Give up after 8s: if we never found a reject button, hide the banner.
-    const stop = setTimeout(() => {
-      if (!done) {
-        if (!clickReject()) hideKnownBanners();
-        finish();
-      }
-    }, 8000);
-
-    attempt();
+  function clearVisibleWork() {
+    if (observer) {
+      try {
+        observer.disconnect();
+      } catch {}
+      observer = null;
+    }
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (deadlineTimer !== null) {
+      clearTimeout(deadlineTimer);
+      deadlineTimer = null;
+    }
   }
 
-  api.storage.local.get("autoReject", (res) => {
-    const enabled = res?.autoReject ?? true;
-    if (enabled) run();
-  });
+  function pauseVisible() {
+    if (runningVisible) {
+      const elapsed = Math.max(0, Date.now() - visibleSince);
+      remainingVisible = Math.max(0, remainingVisible - elapsed);
+      runningVisible = false;
+      visibleSince = 0;
+    }
+    clearVisibleWork();
+  }
+
+  function removeStorageListener() {
+    if (!storageListener) return;
+    try {
+      api.storage.onChanged.removeListener(storageListener);
+    } catch {}
+    storageListener = null;
+  }
+
+  function removeVisibilityListener() {
+    if (!visibilityListener) return;
+    try {
+      document.removeEventListener("visibilitychange", visibilityListener);
+    } catch {}
+    visibilityListener = null;
+  }
+
+  function stopSession() {
+    if (sessionEnded) return;
+    sessionEnded = true;
+    pauseVisible();
+    removeStorageListener();
+    removeVisibilityListener();
+  }
+
+  function finishAtDeadline() {
+    if (sessionEnded) return;
+    if (document.visibilityState !== "visible") {
+      pauseVisible();
+      return;
+    }
+    if (!clickedOnce) {
+      if (!clickReject() && !clickedOnce) {
+        hideKnownBanners();
+      }
+    }
+    stopSession();
+  }
+
+  function attemptVisibleClick() {
+    if (sessionEnded) return true;
+    if (document.visibilityState !== "visible") return false;
+    if (clickedOnce) {
+      stopSession();
+      return true;
+    }
+    if (clickReject()) {
+      stopSession();
+      return true;
+    }
+    return false;
+  }
+
+  function visibleAttempt() {
+    if (sessionEnded) return;
+    if (document.visibilityState !== "visible") {
+      pauseVisible();
+      return;
+    }
+    attemptVisibleClick();
+  }
+
+  function startVisibleWork() {
+    if (sessionEnded || runningVisible) return;
+    if (document.visibilityState !== "visible") return;
+    runningVisible = true;
+    visibleSince = Date.now();
+    if (remainingVisible <= 0) {
+      finishAtDeadline();
+      return;
+    }
+    observer = new MutationObserver(visibleAttempt);
+    observer.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+    });
+    pollTimer = setInterval(visibleAttempt, POLL_MS);
+    deadlineTimer = setTimeout(() => {
+      if (sessionEnded) return;
+      if (document.visibilityState !== "visible") {
+        pauseVisible();
+        return;
+      }
+      finishAtDeadline();
+    }, remainingVisible);
+    if (attemptVisibleClick()) return;
+  }
+
+  function handleVisibilityChange() {
+    if (sessionEnded) return;
+    if (document.visibilityState === "visible") {
+      if (!runningVisible) startVisibleWork();
+    } else {
+      pauseVisible();
+    }
+  }
+
+  function beginSession() {
+    if (sessionEnded) return;
+    visibilityListener = handleVisibilityChange;
+    document.addEventListener("visibilitychange", visibilityListener);
+    startVisibleWork();
+  }
+
+  function readInitialSetting() {
+    let pending;
+    try {
+      pending = api.storage.local.get("autoReject");
+    } catch {
+      stopSession();
+      return;
+    }
+    if (!pending || typeof pending.then !== "function") {
+      stopSession();
+      return;
+    }
+    pending.then(
+      (result) => {
+        if (sessionEnded) return;
+        initialReadDone = true;
+        if (initialOverrideSet) {
+          if (initialOverrideValue) {
+            beginSession();
+          } else {
+            stopSession();
+          }
+          return;
+        }
+        const stored = result ? result.autoReject : undefined;
+        const enabled = stored === undefined ? true : Boolean(stored);
+        if (enabled) {
+          beginSession();
+        } else {
+          stopSession();
+        }
+      },
+      () => {
+        initialReadDone = true;
+        stopSession();
+      }
+    );
+  }
+
+  storageListener = (changes, areaName) => {
+    if (sessionEnded) return;
+    if (areaName && areaName !== "local") return;
+    if (
+      !changes ||
+      !Object.prototype.hasOwnProperty.call(changes, "autoReject")
+    ) {
+      return;
+    }
+    const change = changes.autoReject || {};
+    const nextValue =
+      change.newValue === undefined ? true : Boolean(change.newValue);
+    if (!initialReadDone) {
+      initialOverrideSet = true;
+      initialOverrideValue = nextValue;
+      if (!nextValue) {
+        initialReadDone = true;
+        stopSession();
+      }
+      return;
+    }
+    if (!nextValue) {
+      stopSession();
+    }
+  };
+  api.storage.onChanged.addListener(storageListener);
+  readInitialSetting();
 })();

@@ -73,9 +73,15 @@ class FakeElement extends FakeNode {
       position: "static",
       ...(options.style || {}),
     };
+    this.setProperties = [];
+    this.removedProperties = [];
     this.style = {
-      setProperty() {},
-      removeProperty() {},
+      setProperty: (prop, value, priority) => {
+        this.setProperties.push({ prop, value, priority });
+      },
+      removeProperty: (prop) => {
+        this.removedProperties.push(prop);
+      },
     };
     this.value = options.value ?? "";
     this.disabled = false;
@@ -198,10 +204,13 @@ class FakeDocument extends FakeNode {
     baseURI = null,
     width = 1024,
     height = 768,
+    visibilityState = "visible",
   } = {}) {
     super(9);
     this.URL = url;
     this.baseURI = baseURI ?? url;
+    this.visibilityState = visibilityState;
+    this._eventListeners = new Map();
     this.documentElement = new FakeElement("html");
     this.documentElement.clientWidth = width;
     this.documentElement.clientHeight = height;
@@ -221,6 +230,27 @@ class FakeDocument extends FakeNode {
   }
   getElementById(id) {
     return descendants(this).find((el) => el.getAttribute("id") === id) ?? null;
+  }
+  addEventListener(type, fn) {
+    if (!this._eventListeners.has(type)) {
+      this._eventListeners.set(type, new Set());
+    }
+    this._eventListeners.get(type).add(fn);
+  }
+  removeEventListener(type, fn) {
+    this._eventListeners.get(type)?.delete(fn);
+  }
+  dispatchEvent(type) {
+    for (const fn of [...(this._eventListeners.get(type) || [])]) {
+      fn({ type });
+    }
+  }
+  setVisibility(state) {
+    this.visibilityState = state;
+    this.dispatchEvent("visibilitychange");
+  }
+  listenerCount(type) {
+    return this._eventListeners.get(type)?.size ?? 0;
   }
 }
 
@@ -368,9 +398,145 @@ function totalClicks(doc) {
   return allElements(doc).reduce((sum, el) => sum + el.clickCount, 0);
 }
 
-function runContentScript(doc, { autoReject = true, styleTracker = null } = {}) {
+function createFakeClock() {
+  let now = 1000;
+  let nextId = 1;
+  const timers = new Map();
+  const clock = {
+    now: () => now,
+    setTimeout: (cb, delay, ...args) => {
+      const id = nextId++;
+      timers.set(id, {
+        cb,
+        args,
+        time: now + Math.max(0, Number(delay) || 0),
+        interval: null,
+      });
+      return id;
+    },
+    clearTimeout: (id) => {
+      timers.delete(id);
+    },
+    setInterval: (cb, delay, ...args) => {
+      const id = nextId++;
+      const period = Math.max(1, Number(delay) || 1);
+      timers.set(id, {
+        cb,
+        args,
+        time: now + period,
+        interval: period,
+      });
+      return id;
+    },
+    clearInterval: (id) => {
+      timers.delete(id);
+    },
+    advance: (ms) => {
+      const target = now + Math.max(0, ms);
+      while (true) {
+        let nextIdFound = null;
+        let nextTimer = null;
+        for (const [id, timer] of timers) {
+          if (timer.time > target) continue;
+          if (
+            !nextTimer ||
+            timer.time < nextTimer.time ||
+            (timer.time === nextTimer.time && id < nextIdFound)
+          ) {
+            nextIdFound = id;
+            nextTimer = timer;
+          }
+        }
+        if (!nextTimer) break;
+        now = nextTimer.time;
+        if (nextTimer.interval !== null) {
+          nextTimer.time = now + nextTimer.interval;
+          nextTimer.cb(...nextTimer.args);
+        } else {
+          timers.delete(nextIdFound);
+          nextTimer.cb(...nextTimer.args);
+        }
+      }
+      now = target;
+    },
+    activeTimers: () => {
+      let timeouts = 0;
+      let intervals = 0;
+      for (const timer of timers.values()) {
+        if (timer.interval === null) timeouts++;
+        else intervals++;
+      }
+      return { timeouts, intervals, total: timeouts + intervals };
+    },
+  };
+  return clock;
+}
+
+function storageThenable(value) {
+  return {
+    then(onFulfilled, onRejected) {
+      try {
+        if (typeof onFulfilled === "function") onFulfilled(value);
+      } catch (error) {
+        if (typeof onRejected === "function") onRejected(error);
+      }
+    },
+  };
+}
+
+function rejectedThenable(error) {
+  return {
+    then(_onFulfilled, onRejected) {
+      if (typeof onRejected === "function") onRejected(error);
+    },
+  };
+}
+
+function runContentScript(
+  doc,
+  {
+    autoReject = true,
+    styleTracker = null,
+    clock = createFakeClock(),
+    storageGet = null,
+    easylistHide = [],
+  } = {}
+) {
+  const activeObservers = new Set();
+  const storageListeners = new Set();
+  const local = {
+    get(keys, cb) {
+      if (typeof cb === "function") {
+        if (storageGet) {
+          const pending = storageGet(keys);
+          if (pending && typeof pending.then === "function") {
+            pending.then((value) => cb(value), () => {});
+          }
+        } else {
+          cb({ autoReject });
+        }
+        return;
+      }
+      if (storageGet) return storageGet(keys);
+      return storageThenable({ autoReject });
+    },
+  };
+  const storage = {
+    local,
+    onChanged: {
+      addListener(fn) {
+        storageListeners.add(fn);
+      },
+      removeListener(fn) {
+        storageListeners.delete(fn);
+      },
+    },
+  };
   const context = {
     document: doc,
+    Date: {
+      now: () => clock.now(),
+    },
     getComputedStyle: (el) => {
       if (styleTracker) styleTracker.push(el);
       return (
@@ -383,26 +549,45 @@ function runContentScript(doc, { autoReject = true, styleTracker = null } = {}) 
       );
     },
     MutationObserver: class {
-      observe() {}
-      disconnect() {}
+      constructor(cb) {
+        this.cb = cb;
+      }
+      observe() {
+        activeObservers.add(this);
+      }
+      disconnect() {
+        activeObservers.delete(this);
+      }
     },
-    setInterval: () => 0,
-    clearInterval: () => {},
-    setTimeout: () => 0,
-    clearTimeout: () => {},
+    setInterval: clock.setInterval,
+    clearInterval: clock.clearInterval,
+    setTimeout: clock.setTimeout,
+    clearTimeout: clock.clearTimeout,
     console,
-    chrome: {
-      storage: {
-        local: { get: (_k, cb) => cb({ autoReject }) },
-      },
-    },
+    chrome: { storage },
   };
   context.globalThis = context;
   context.window = context;
-  context.__CG_EASYLIST_HIDE = [];
+  context.__CG_EASYLIST_HIDE = easylistHide;
   vm.createContext(context);
   vm.runInContext(SRC, context);
-  return doc;
+  return {
+    doc,
+    clock,
+    advance: (ms) => clock.advance(ms),
+    fireStorageChange: (changes, areaName = "local") => {
+      for (const listener of [...storageListeners]) {
+        listener(changes, areaName);
+      }
+    },
+    storageListenerCount: () => storageListeners.size,
+    visibilityListenerCount: () => doc.listenerCount("visibilitychange"),
+    observerCount: () => activeObservers.size,
+    activeTimers: () => clock.activeTimers(),
+    fireMutation: () => {
+      for (const observer of [...activeObservers]) observer.cb();
+    },
+  };
 }
 
 // ── Fixture helpers ──────────────────────────────────────────────────────────
@@ -1880,4 +2065,501 @@ test("strict path requires the right banner evidence and boundary", () => {
   );
 
   assert.deepEqual(failures, []);
+});
+
+// ── Step 2b: delayed actions ─────────────────────────────────────────────────
+const NOTICE_SELECTORS = [
+  "#alert-privacy-update",
+  "#privacy-policy-updated",
+  "#privacyNoticeUpdate",
+  "#privacy-policy-notice",
+  ".privacy-policy-notice",
+  ".privacy-policy-notice-bar",
+  "#privacy-alert",
+  "#privacy-alert-blur",
+  ".privacy-alert",
+  ".rhweb-overlay-cookie-change",
+];
+
+function isDisplayNone(el) {
+  return el.setProperties.some(
+    (entry) => entry.prop === "display" && entry.value === "none"
+  );
+}
+
+function elementForSelector(selector, extraClass = "") {
+  if (selector.startsWith("#")) {
+    return h("div", {
+      id: selector.slice(1),
+      className: extraClass,
+    });
+  }
+  if (selector.startsWith(".")) {
+    const base = selector.slice(1);
+    return h("div", {
+      className: extraClass ? `${base} ${extraClass}` : base,
+    });
+  }
+  throw new Error(`unsupported selector: ${selector}`);
+}
+
+function deferredStorage() {
+  let resolveRead = null;
+  let rejectRead = null;
+  const pending = {
+    then(onFulfilled, onRejected) {
+      resolveRead = onFulfilled;
+      rejectRead = onRejected;
+    },
+  };
+  return {
+    pending,
+    resolve: (value) => resolveRead?.(value),
+    reject: (error) => rejectRead?.(error),
+  };
+}
+
+test("2b start and stop: off timing, read failure, missing value, cleanup", () => {
+  // Off before start.
+  {
+    const { doc, reject } = strictPanel("Reject all");
+    const ctrl = runContentScript(doc, { autoReject: false });
+    ctrl.advance(10000);
+    assert.equal(totalClicks(doc), 0);
+    assert.equal(ctrl.observerCount(), 0);
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 0,
+      intervals: 0,
+      total: 0,
+    });
+    assert.equal(ctrl.storageListenerCount(), 0);
+    assert.equal(ctrl.visibilityListenerCount(), 0);
+    assert.equal(reject.clickCount, 0);
+  }
+
+  // A change to off during the first read wins over the read.
+  {
+    const deferred = deferredStorage();
+    const { doc, reject } = strictPanel("Reject all");
+    const ctrl = runContentScript(doc, {
+      storageGet: () => deferred.pending,
+    });
+    assert.equal(ctrl.storageListenerCount(), 1);
+    assert.equal(totalClicks(doc), 0);
+    ctrl.fireStorageChange({
+      autoReject: { oldValue: true, newValue: false },
+    });
+    deferred.resolve({ autoReject: true });
+    assert.equal(reject.clickCount, 0);
+    assert.equal(totalClicks(doc), 0);
+    assert.equal(ctrl.observerCount(), 0);
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 0,
+      intervals: 0,
+      total: 0,
+    });
+    assert.equal(ctrl.storageListenerCount(), 0);
+    assert.equal(ctrl.visibilityListenerCount(), 0);
+  }
+
+  // A failed read does nothing.
+  {
+    const { doc, reject } = strictPanel("Reject all");
+    const ctrl = runContentScript(doc, {
+      storageGet: () => rejectedThenable(new Error("read failed")),
+    });
+    ctrl.advance(10000);
+    assert.equal(reject.clickCount, 0);
+    assert.equal(totalClicks(doc), 0);
+    assert.equal(ctrl.observerCount(), 0);
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 0,
+      intervals: 0,
+      total: 0,
+    });
+    assert.equal(ctrl.storageListenerCount(), 0);
+    assert.equal(ctrl.visibilityListenerCount(), 0);
+  }
+
+  // A missing value means on.
+  {
+    const { doc, reject } = strictPanel("Reject all");
+    const ctrl = runContentScript(doc, {
+      storageGet: () => storageThenable({}),
+    });
+    assert.equal(reject.clickCount, 1);
+    assert.equal(totalClicks(doc), 1);
+    assert.equal(ctrl.storageListenerCount(), 0);
+    assert.equal(ctrl.visibilityListenerCount(), 0);
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 0,
+      intervals: 0,
+      total: 0,
+    });
+  }
+});
+
+test("2b off switch stops while polling and removes listeners/timers", () => {
+  const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+  const panel = h(
+    "div",
+    { attrs: { role: "dialog" } },
+    h("p", {}, "We use cookies"),
+    accept
+  );
+  const banner = h(
+    "div",
+    { className: "cmplz-cookiebanner" },
+    h("p", {}, "Usamos cookies")
+  );
+  const doc = makeDocument({ bodyChildren: [panel, banner] });
+  const ctrl = runContentScript(doc);
+  ctrl.advance(1000);
+  assert.equal(ctrl.observerCount(), 1);
+  assert.ok(ctrl.activeTimers().total > 0);
+  ctrl.fireStorageChange({
+    autoReject: { oldValue: true, newValue: false },
+  });
+  assert.equal(ctrl.observerCount(), 0);
+  assert.deepEqual(ctrl.activeTimers(), {
+    timeouts: 0,
+    intervals: 0,
+    total: 0,
+  });
+  assert.equal(ctrl.storageListenerCount(), 0);
+  assert.equal(ctrl.visibilityListenerCount(), 0);
+  const reject = h(
+    "button",
+    { attrs: { type: "button" } },
+    "Reject all"
+  );
+  panel.appendChild(reject);
+  ctrl.fireMutation();
+  ctrl.advance(10000);
+  assert.equal(reject.clickCount, 0);
+  assert.equal(totalClicks(doc), 0);
+  assert.equal(isDisplayNone(banner), false);
+  assert.equal(isDisplayNone(panel), false);
+});
+
+test("2b visible time only: hidden start, long hidden, 7 s hidden, switches", () => {
+  // Starts hidden and does nothing; clicks when shown.
+  {
+    const { doc, reject, accept } = strictPanel("Reject all");
+    doc.visibilityState = "hidden";
+    const ctrl = runContentScript(doc);
+    assert.equal(totalClicks(doc), 0);
+    assert.equal(ctrl.observerCount(), 0);
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 0,
+      intervals: 0,
+      total: 0,
+    });
+    doc.setVisibility("visible");
+    assert.equal(reject.clickCount, 1);
+    assert.equal(accept.clickCount, 0);
+    assert.equal(totalClicks(doc), 1);
+    assert.equal(ctrl.observerCount(), 0);
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 0,
+      intervals: 0,
+      total: 0,
+    });
+    assert.equal(ctrl.storageListenerCount(), 0);
+    assert.equal(ctrl.visibilityListenerCount(), 0);
+  }
+
+  // Hidden for a long time does not use up the 8 s.
+  {
+    const banner = h(
+      "div",
+      { className: "cmplz-cookiebanner" },
+      h("p", {}, "Usamos cookies")
+    );
+    const doc = makeDocument({
+      bodyChildren: [banner],
+      visibilityState: "hidden",
+    });
+    const ctrl = runContentScript(doc);
+    ctrl.advance(20000);
+    assert.equal(isDisplayNone(banner), false);
+    doc.setVisibility("visible");
+    ctrl.advance(7999);
+    assert.equal(isDisplayNone(banner), false);
+    ctrl.advance(1);
+    assert.equal(isDisplayNone(banner), true);
+    assert.equal(ctrl.observerCount(), 0);
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 0,
+      intervals: 0,
+      total: 0,
+    });
+    assert.equal(ctrl.storageListenerCount(), 0);
+    assert.equal(ctrl.visibilityListenerCount(), 0);
+  }
+
+  // Hidden at 7 s then shown leaves about 1 s.
+  {
+    const banner = h(
+      "div",
+      { className: "cmplz-cookiebanner" },
+      h("p", {}, "Usamos cookies")
+    );
+    const doc = makeDocument({ bodyChildren: [banner] });
+    const ctrl = runContentScript(doc);
+    ctrl.advance(7000);
+    assert.equal(isDisplayNone(banner), false);
+    doc.setVisibility("hidden");
+    assert.equal(ctrl.observerCount(), 0);
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 0,
+      intervals: 0,
+      total: 0,
+    });
+    ctrl.advance(5000);
+    assert.equal(isDisplayNone(banner), false);
+    doc.setVisibility("visible");
+    ctrl.advance(999);
+    assert.equal(isDisplayNone(banner), false);
+    ctrl.advance(1);
+    assert.equal(isDisplayNone(banner), true);
+    assert.equal(ctrl.observerCount(), 0);
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 0,
+      intervals: 0,
+      total: 0,
+    });
+    assert.equal(ctrl.storageListenerCount(), 0);
+    assert.equal(ctrl.visibilityListenerCount(), 0);
+  }
+
+  // Several visibility switches do not add extra timers.
+  {
+    const banner = h(
+      "div",
+      { className: "cmplz-cookiebanner" },
+      h("p", {}, "Usamos cookies")
+    );
+    const doc = makeDocument({ bodyChildren: [banner] });
+    const ctrl = runContentScript(doc);
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 1,
+      intervals: 1,
+      total: 2,
+    });
+    assert.equal(ctrl.observerCount(), 1);
+    doc.setVisibility("hidden");
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 0,
+      intervals: 0,
+      total: 0,
+    });
+    assert.equal(ctrl.observerCount(), 0);
+    doc.setVisibility("visible");
+    doc.setVisibility("visible");
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 1,
+      intervals: 1,
+      total: 2,
+    });
+    assert.equal(ctrl.observerCount(), 1);
+    doc.setVisibility("hidden");
+    doc.setVisibility("visible");
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 1,
+      intervals: 1,
+      total: 2,
+    });
+    assert.equal(ctrl.observerCount(), 1);
+  }
+});
+
+test("2b clicking: one click only, just before 8 s, role button vendor id", () => {
+  // Many page changes give one click.
+  {
+    const { doc, reject, accept, panel } = strictPanel("Reject all");
+    const ctrl = runContentScript(doc);
+    assert.equal(reject.clickCount, 1);
+    for (let i = 0; i < 20; i++) {
+      panel.appendChild(h("p", {}, `change ${i}`));
+      ctrl.fireMutation();
+      ctrl.advance(400);
+      assert.equal(reject.clickCount, 1);
+    }
+    assert.equal(totalClicks(doc), 1);
+    assert.equal(accept.clickCount, 0);
+    assert.equal(ctrl.observerCount(), 0);
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 0,
+      intervals: 0,
+      total: 0,
+    });
+    assert.equal(ctrl.storageListenerCount(), 0);
+    assert.equal(ctrl.visibilityListenerCount(), 0);
+    assert.equal(isDisplayNone(panel), false);
+  }
+
+  // A banner that appears just before 8 s is clicked once and not hidden.
+  {
+    const accept = h("button", { attrs: { type: "button" } }, "Accept all");
+    const panel = h(
+      "div",
+      { attrs: { role: "dialog" } },
+      h("p", {}, "We use cookies"),
+      accept
+    );
+    const doc = makeDocument({ bodyChildren: [panel] });
+    const ctrl = runContentScript(doc);
+    ctrl.advance(7900);
+    const reject = h(
+      "button",
+      { attrs: { type: "button" } },
+      "Reject all"
+    );
+    panel.appendChild(reject);
+    ctrl.advance(100);
+    assert.equal(reject.clickCount, 1);
+    assert.equal(totalClicks(doc), 1);
+    assert.equal(isDisplayNone(panel), false);
+    assert.equal(isDisplayNone(accept), false);
+    assert.equal(ctrl.observerCount(), 0);
+    assert.deepEqual(ctrl.activeTimers(), {
+      timeouts: 0,
+      intervals: 0,
+      total: 0,
+    });
+    assert.equal(ctrl.storageListenerCount(), 0);
+    assert.equal(ctrl.visibilityListenerCount(), 0);
+  }
+
+  // A div role=button with a vendor id is not clicked.
+  {
+    const fakeButton = h(
+      "div",
+      { attrs: { role: "button", id: "onetrust-reject-all-handler" } },
+      "Reject all"
+    );
+    const container = h(
+      "div",
+      { id: "onetrust-consent-sdk" },
+      h("p", {}, "We use cookies"),
+      fakeButton
+    );
+    const doc = makeDocument({ bodyChildren: [container] });
+    runContentScript(doc);
+    assert.equal(fakeButton.clickCount, 0);
+    assert.equal(totalClicks(doc), 0);
+  }
+});
+
+test("2b hiding: EasyList banner hidden and text-only stays visible", () => {
+  const banner = h(
+    "div",
+    { className: "banner-pt" },
+    h("p", {}, "Usamos cookies")
+  );
+  const textOnly = h(
+    "div",
+    { className: "plain-notice" },
+    h("p", {}, "Reject all")
+  );
+  const doc = makeDocument({ bodyChildren: [banner, textOnly] });
+  const ctrl = runContentScript(doc, {
+    easylistHide: [".banner-pt"],
+  });
+  ctrl.advance(8000);
+  assert.equal(isDisplayNone(banner), true);
+  assert.equal(isDisplayNone(textOnly), false);
+  assert.equal(totalClicks(doc), 0);
+  assert.equal(ctrl.observerCount(), 0);
+  assert.deepEqual(ctrl.activeTimers(), {
+    timeouts: 0,
+    intervals: 0,
+    total: 0,
+  });
+  assert.equal(ctrl.storageListenerCount(), 0);
+  assert.equal(ctrl.visibilityListenerCount(), 0);
+});
+
+test("2b protected privacy notices stay visible", () => {
+  const bodyChildren = [];
+  const protectedEls = [];
+  for (const selector of NOTICE_SELECTORS) {
+    const wrapper = h("div", { className: "cmplz-cookiebanner" });
+    const notice = elementForSelector(selector, "cmplz-cookiebanner");
+    const inner = h("div", { className: "cmplz-cookiebanner" });
+    notice.appendChild(inner);
+    wrapper.appendChild(notice);
+    bodyChildren.push(wrapper);
+    protectedEls.push(wrapper, notice, inner);
+  }
+
+  const host = h("div", { id: "shadow-notice-host" });
+  const root = host.attachShadow();
+  const shadowWrapper = h("div", { className: "cmplz-cookiebanner" });
+  const shadowNotice = elementForSelector(
+    "#privacy-policy-updated",
+    "cmplz-cookiebanner"
+  );
+  shadowWrapper.appendChild(shadowNotice);
+  root.appendChild(shadowWrapper);
+  protectedEls.push(shadowWrapper, shadowNotice);
+  bodyChildren.push(host);
+
+  const doc = makeDocument({ bodyChildren });
+  const ctrl = runContentScript(doc);
+  ctrl.advance(8000);
+  const hidden = protectedEls.filter(isDisplayNone);
+  assert.equal(hidden.length, 0);
+});
+
+test("2b wrappers around main content stay visible", () => {
+  const wrappers = [
+    h("div", { className: "cmplz-cookiebanner" }, h("main", {})),
+    h("div", { className: "cmplz-cookiebanner" }, h("article", {})),
+    h(
+      "div",
+      { className: "cmplz-cookiebanner" },
+      h("div", { attrs: { role: "main" } })
+    ),
+  ];
+  const direct = [
+    h("main", { className: "cmplz-cookiebanner" }),
+    h("article", { className: "cmplz-cookiebanner" }),
+    h("div", {
+      className: "cmplz-cookiebanner",
+      attrs: { role: "main" },
+    }),
+  ];
+
+  const host = h("div", { id: "shadow-main-host" });
+  const root = host.attachShadow();
+  const shadowWrapper = h("div", { className: "cmplz-cookiebanner" });
+  const shadowMain = h("main", {});
+  shadowWrapper.appendChild(shadowMain);
+  root.appendChild(shadowWrapper);
+
+  const doc = makeDocument({
+    bodyChildren: [...wrappers, ...direct, host],
+  });
+  const ctrl = runContentScript(doc);
+  ctrl.advance(8000);
+  const hidden = [...wrappers, ...direct, shadowWrapper, shadowMain].filter(
+    isDisplayNone
+  );
+  assert.equal(hidden.length, 0);
+});
+
+test("2b hiding leaves overflow unchanged", () => {
+  const banner = h(
+    "div",
+    { className: "cmplz-cookiebanner" },
+    h("p", {}, "Usamos cookies")
+  );
+  const doc = makeDocument({ bodyChildren: [banner] });
+  const ctrl = runContentScript(doc);
+  ctrl.advance(8000);
+  assert.equal(isDisplayNone(banner), true);
+  assert.deepEqual(doc.documentElement.removedProperties, []);
+  assert.deepEqual(doc.body.removedProperties, []);
 });
