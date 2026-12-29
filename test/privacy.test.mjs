@@ -145,7 +145,9 @@ function scanJs(source) {
   if (/\bdocument\s*\.\s*forms\b/.test(source)) findings.push("document.forms");
   if (
     /\bsendMessage\s*\(\s*(['"`])/.test(source) ||
-    /\[\s*['"`]\s*sendMessage\s*['"`]\s*\]\s*\(\s*(['"`])/.test(source)
+    /\[\s*['"`]\s*sendMessage\s*['"`]\s*\]\s*\(\s*(['"`])/.test(source) ||
+    /\bsendMessage\s*\((?!\s*\{)/.test(source) ||
+    /\[\s*['"`]\s*sendMessage\s*['"`]\s*\]\s*\((?!\s*\{)/.test(source)
   ) {
     findings.push("external messaging");
   }
@@ -535,6 +537,26 @@ test("scanner rejects the missed navigation, form, messaging, sync and content f
     if (!scanner(snippet).length) missed.push(`${name}: ${snippet}`);
   }
   assert.deepEqual(missed, [], "scanner should flag every missed form");
+});
+
+test("scanner requires sendMessage to receive an object literal", () => {
+  for (const snippet of [
+    "runtime.sendMessage(message)",
+    "runtime.sendMessage(someVariable, cb)",
+    "chrome.runtime.sendMessage('other-extension', msg)",
+    "runtime['sendMessage'](target, msg)",
+    "runtime . sendMessage ( someVariable )",
+    "runtime.sendMessage()",
+  ]) {
+    assert.ok(scanJs(snippet).length > 0, `scanner should flag: ${snippet}`);
+  }
+  for (const snippet of [
+    "browser.runtime.sendMessage({ type: 'sweep', domain, category })",
+    "browser.runtime.sendMessage( { type: 'sweep' } )",
+    "browser.runtime['sendMessage']({ type: 'sweep' })",
+  ]) {
+    assert.deepEqual(scanJs(snippet), [], `scanner should accept: ${snippet}`);
+  }
 });
 
 test("scanner accepts benign local imports, CSS and runtime messages", () => {

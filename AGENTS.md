@@ -81,7 +81,7 @@ Cookie Guardian is a browser extension that explains cookies, deletes refused on
 
 - It runs on every page the user opens. A wrong click or a deleted login is worse than a missed banner. When in doubt, do nothing.
 - Never click a button unless it is inside a cookie banner. Never click "accept".
-- Never delete a cookie that the code only guessed about.
+- Never delete a guessed cookie by default. Delete a name guess only after I refuse its category and accept the warning. Never delete a domain guess.
 - Never read, log or send a cookie value. Names and domains only.
 - Privacy first: nothing leaves the device. No network calls, analytics, accounts or cloud AI. Ask me before you add a permission.
 - Read a policy page only when the user asks. Save it only if the user follows that site.

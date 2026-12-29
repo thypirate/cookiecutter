@@ -31,13 +31,13 @@ Manifest V3. There are three separate contexts:
 | Popup | `src/popup.html`, `src/popup.js`, `src/popup.css` | ES module |
 | Every page and frame | `src/banner-db.js`, then `src/content.js` | Classic scripts. `import` does not work here. |
 
-**Cookies:** `cookies.onChanged` → `classify()` in `src/cookie-db.js` → `decisionFor()` in `src/storage.js` → delete if refused. The popup sends `{type: "sweep", domain}` to apply a new choice to stored cookies.
+**Cookies:** `cookies.onChanged` → `classify()` in `src/cookie-db.js` → `decide()` in `src/storage.js` → delete only when it says to. The popup sends `{type: "sweep", domain, category}`; the worker checks the popup sender, category and saved choice before sweeping. Necessary cookies and domain guesses are never deleted. A name guess or unknown cookie is deleted only after an explicit Refuse with a saved acknowledgement in the same scope.
 
-**`classify()`** tries `KNOWN` (exact name), `PATTERNS` (name regex, first match wins), then `DOMAINS`. A `DOMAINS` match sets `inferred: true`, and those cookies are never deleted.
+**`classify()`** tries scoped exact names, `KNOWN` (exact name), protected rules, vendor rules, loose name rules, then `DOMAINS`, else unknown. Every result carries `source` (`exact`, `vendor`, `pattern`, `domain` or `unknown`) and `inferred` (true only for `pattern` and `domain`).
 
 **Banners:** `src/content.js` tries `REJECT_SELECTORS`, then button text, for 8 seconds. After that it hides known banners, using `globalThis.__CG_EASYLIST_HIDE` from `src/banner-db.js`. Hiding a banner does not reject anything.
 
-**Storage** (`storage.local`): `policy` (per category), `sites` (per domain, wins over `policy`), `autoReject`.
+**Storage** (`storage.local`): `policy` (per category), `sites` (per domain, wins over `policy`), `policyAcks` (global warning acknowledgements per category), `siteAcks` (site warning acknowledgements per domain and category), `autoReject`.
 
 `src/ai.js` is a stub that returns `null`. `ARCHITECTURE.md` has the long explanation of each file.
 

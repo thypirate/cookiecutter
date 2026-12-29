@@ -3,7 +3,8 @@
 A cross-browser (Chrome / Edge / Brave / Firefox) extension focused on
 **cookies, cookie banners, and privacy notices** — it reads the cookies a site
 sets, explains each one in plain language, lets you approve or refuse them by
-category (deleting refused cookies automatically), and **auto-rejects the
+category (Necessary cookies always stay; refused cookies are deleted only when
+we recognise them or after you confirm the warning), and **auto-rejects the
 site's own cookie-consent banner**.
 
 > Network-level tracker blocking was removed in 0.2.0 to keep the extension
@@ -16,7 +17,7 @@ site's own cookie-consent banner**.
 |-------|------|
 | [`src/cookie-db.js`](src/cookie-db.js) | Knowledge base + heuristics that map cookie names to a category and a plain-language description. |
 | [`src/storage.js`](src/storage.js) | Persists your global policy, per-site overrides and the auto-reject switch; resolves the effective decision for a cookie. |
-| [`src/background.js`](src/background.js) | Service worker. Watches `cookies.onChanged` and removes refused cookies; sweeps existing ones when you change a setting. |
+| [`src/background.js`](src/background.js) | Service worker. Watches `cookies.onChanged` and removes only refused cookies that are recognised or whose warning you confirmed (Necessary always stays). When you confirm Refuse it cleans up that site’s existing cookies in that category. Allow and the auto-reject switch delete nothing. Before every removal it rereads the saved choice and stops if it changed. If it cannot read the state or cookies, its answer carries `error: true`. |
 | [`src/banner-db.js`](src/banner-db.js) | ~7,700 cookie-banner / privacy-notice hide selectors derived from the **EasyList Cookie List**. |
 | [`src/content.js`](src/content.js) | Content script that rejects cookie banners. It clicks a paired vendor reject button inside its own container, or an ordinary button only when its whole label is an allowed reject label and the surrounding panel clearly is a cookie-banner panel. When unsure it does not click. It runs only while the tab is visible; after 8 visible seconds with nothing clickable it hides known banners using `banner-db.js`. Toggle in the popup. |
 | [`src/popup.js`](src/popup.js) | The popup: lists the current site's cookies grouped by category with Allow / Refuse toggles. |
@@ -26,7 +27,9 @@ site's own cookie-consent banner**.
 
 `necessary`, `functional`, and `unknown` are **kept by default**. `analytics`,
 `advertising`, and `social` are **refused by default** — change any of them
-per-site from the popup. Unknown cookies stay unless you explicitly refuse them.
+per-site from the popup. Necessary cookies always stay. Unknown cookies stay
+unless you explicitly refuse them and confirm the warning; name guesses follow
+the same rule, and company-domain guesses always stay.
 
 ## What it does on a page
 
@@ -42,8 +45,20 @@ per-site from the popup. Unknown cookies stay unless you explicitly refuse them.
    privacy notices and main content. Turning the switch off stops it at once.
    It never changes page scroll: a site that locked scrolling for its banner
    may stay locked after the banner is hidden.
-2. **Clean up cookies** — any cookie set in a refused category is deleted by
-   the `cookies.onChanged` watcher; changing a setting sweeps existing cookies.
+2. **Clean up cookies** — when a category is refused, recognised cookies
+   (exact names and confirmed vendor names) are deleted by the
+   `cookies.onChanged` watcher. Confirming Refuse also cleans up that site’s
+   existing cookies in that category. Allow and the auto-reject switch delete
+   nothing. The sweep rereads the saved choice before every removal and stops
+   if the choice changed. A warning is skipped only when the same scope already
+   has a saved Refuse for that category with its acknowledgement. A name guess
+   or unknown cookie is deleted only after you explicitly refuse its category
+   and confirm the warning. Guesses from the company domain and necessary
+   cookies are always kept. The popup says how many cookies stay and why. If a
+   sweep cannot read the state or cookies, the popup says “Could not check the
+   cookies. Try again.” when nothing was removed or “Removed N cookie(s). Could
+   not check the rest.” when some were; it never shows “Nothing to remove now.”
+   for an error.
 
 ## Updating the banner list
 

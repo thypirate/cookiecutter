@@ -21,8 +21,9 @@ notices** — nothing else (no network-level blocking):
               ▼                                     ▼
    BANNERS (in the page)                 COOKIES (in the jar)
    content script auto-clicks            cookies.onChanged listener
-   "Reject all" / hides notices          deletes refused cookies
-   (EasyList Cookie List selectors)                 │
+   "Reject all" / hides notices          deletes only recognised or confirmed
+   (EasyList Cookie List selectors)      refused cookies; Necessary stays
+                                                    │
                                                     ▼
                                          popup shows what's present
                                          + Allow/Refuse toggles
@@ -30,7 +31,9 @@ notices** — nothing else (no network-level blocking):
 
 - **Banner layer** answers the site's consent popup for you (reject) or hides
   the privacy notice.
-- **Cookie layer** deletes any cookie that gets set in a refused category.
+- **Cookie layer** deletes a refused cookie only when it is recognised (exact
+  or vendor) or when the user confirmed the warning for a name guess or unknown
+  cookie. Necessary cookies always stay.
 
 Both are driven by one shared decision model so the popup and the cleanup
 never disagree.
@@ -120,28 +123,57 @@ fresh copy of the EasyList file to update.
 The single source of truth, persisted in `chrome.storage.local`.
 
 - **`DEFAULT_POLICY`** — the global default decision per category.
-- **`getState()`** → `{ policy, sites, autoReject }`.
-  - `policy` — global decision per category.
+- **`getState()`** → `{ policy, storedPolicy, sites, policyAcks, siteAcks, autoReject }`.
+  - `policy` — merged defaults for display only.
+  - `storedPolicy` — explicit global choices exactly as stored, never defaults.
   - `sites` — per-domain overrides, e.g. `{ "example.com": { analytics: "allow" } }`.
+  - `policyAcks` / `siteAcks` — saved warning acknowledgements per category and scope.
   - `autoReject` — the banner auto-reject switch (default `true`).
 - **`setGlobalPolicy / setSitePolicy / clearSitePolicy / setAutoReject`** —
-  mutators.
-- **`decisionFor(state, domain, category)`** — resolves the effective decision:
-  **a per-site override wins over the global policy.** This one function is
-  consulted by both the popup and the cleanup worker.
+  mutators. A Refuse needs `{ acknowledge: true }` unless the same scope already
+  has a saved Refuse for that category with an acknowledgement exactly `true`;
+  a leftover flag alone does not skip the warning. Without it nothing is
+  written and the call returns `{ ok: false, needsWarning: true }`. Necessary
+  cannot be refused. A confirmed Refuse saves the choice and acknowledgement in
+  one write; Allow and reset remove the acknowledgement.
+- **`choiceFor(state, domain, category)`** — resolves `{ decision, origin }`:
+  **a per-site override wins over the global choice, which wins over the
+  default.** `decisionFor` returns only the effective decision.
+- **`decide(state, site, info)`** — the shared decision used by display, events
+  and sweeps. Returns `{ action, origin, reason }` with `action` `keep` or
+  `delete` and `origin` `site`, `global` or `default`. In order: Necessary
+  keeps, Allow keeps, a missing or unknown source or category keeps, then the
+  rule table applies. A refused category deletes `exact` and `vendor` matches.
+  A `pattern` (name guess) or `unknown` cookie is deleted only for an explicit
+  site or global Refuse with an acknowledgement from that same scope; otherwise
+  it stays. A `domain` (company guess) always stays. A default Refuse never
+  deletes a guess or unknown cookie.
 - **`baseDomain(host)`** — reduces `.foo.example.co.uk` to its registrable base
   (`example.co.uk`) so cookies and rules group per real site. (Simplified
   public-suffix handling — good enough for normal sites.)
 
 ### `src/background.js` — the engine (service worker)
-One job: **clean up refused cookies.**
+One job: **clean up refused cookies and apply confirmed sweeps.**
 ```js
 browser.cookies.onChanged.addListener(({ cookie, removed, cause }) => { ... });
 ```
-When a cookie is freshly set, it `classify()`s it, looks up `decisionFor()`, and
-if the decision is `refuse`, calls `cookies.remove()`. The `sweep(domain)`
-function does the same across all existing cookies for a site (triggered by the
-popup when you change a setting, so choices apply retroactively).
+When a cookie is freshly set, it `classify()`s it, reads `getState()` and calls
+`decide()`; only a `delete` result calls `cookies.remove()`. Removal events and
+non-explicit causes are ignored.
+
+The popup sends `{ type: "sweep", domain, category }`. The worker accepts it
+only when `sender.id` is this extension and `sender.url` without query or hash
+equals `runtime.getURL("src/popup.html")` (a sender with a tab is fine), with a
+known non-Necessary category. It rereads the saved choice and stops unless that
+site/category is explicitly refused. It classifies each cookie again in the
+worker, touches only that domain and category, and applies `decide()` per
+cookie. Before every removal it rereads the saved choice again, stops the sweep
+if the site/category is no longer an explicit Refuse, and re-runs `decide()`
+with the fresh state, keeping the counts so far. It returns
+`{ removed, kept, failed }`; a removal counts only when `cookies.remove`
+returns details, while null or a thrown call counts as failed. If reading the
+state or cookies fails, the answer carries `error: true` with the counts so
+far. It always answers the popup. Error logging is omitted.
 
 
 ### `src/content.js` — auto-reject cookie banners
@@ -201,13 +233,34 @@ What you see when you click the toolbar icon.
    `groupByCategory()` via `classify()`.
 4. `enrichUnknown()` — hand any `unknown` cookies to the AI placeholder (no-op
    today).
-5. `render()` — one section per category with a count, blurb, **Allow/Refuse**
-   toggle, and each cookie's name, description, and `🏢 owner`.
+5. `render()` — one section per category with a count, blurb, each cookie's
+   name, description and `🏢 owner`. Necessary has no buttons and says
+   **Always kept**. Other categories show **Allow/Refuse** with the effective
+   choice highlighted. If a refused category keeps cookies, a note says how
+   many and why, for example “2 stay: we are not sure what they are.” New UI is
+   built with `createElement` and `textContent`.
 
-When you click a toggle, `onDecide()` saves a per-site policy via
-`setSitePolicy()`; refusing also sends a `sweep` message to delete matching
-cookies now. The checkbox calls `setAutoReject()`, read by the content script
-on the next page load.
+Clicking Allow saves a per-site Allow via `setSitePolicy()` and removes any
+saved acknowledgement. Clicking Refuse calls `setSitePolicy()`; if the shared
+rule needs a warning, an inline warning appears inside the category with
+**Refuse anyway** and **Cancel**. Unidentified uses its own warning text; other
+categories use the guess warning. Cancel writes and sends nothing. Refuse
+anyway saves the choice with `{ acknowledge: true }` and sends
+`{ type: "sweep", domain, category }` for that category only, then refreshes.
+The status says “Nothing to remove now.” only when nothing was removed and
+nothing failed. If a removal failed and none worked, it says “Could not remove
+N cookie(s).” If a sweep
+answer carries `error: true`, the status says “Could not check the cookies. Try
+again.” when nothing was removed, or “Removed N cookie(s). Could not check the
+rest.” when some were; no reply uses the first text. A failed choice save says
+“Could not save your choice. Try again.” and sends no sweep. `refresh()` never
+writes the status line, so those results stay; when the tab, state or cookies
+cannot be read it shows “Could not check the cookies. Try again.” as a content
+hint instead. The footer explains that recognised cookies are deleted when
+refused, guesses stay unless confirmed, and company-domain guesses always stay.
+The checkbox calls `setAutoReject()`, read by the content script on the next
+page load; if saving fails, the box returns to its last saved value and keeps
+the save error text.
 
 ---
 
