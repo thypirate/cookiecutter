@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Cookie Guardian",
+  "name": "Cookie Cutter",
   "version": "0.2.0",
   "description": "See which cookies a site sets, what each one is for in plain language, approve or refuse them by category, and auto-reject cookie banners and privacy notices.",
   "permissions": ["cookies", "storage"],
@@ -22,7 +22,7 @@
   ],
   "action": {
     "default_popup": "src/popup.html",
-    "default_title": "Cookie Guardian"
+    "default_title": "Cookie Cutter"
   },
   "icons": {
     "48": "src/icons/icon48.png",
@@ -30,7 +30,7 @@
   },
   "browser_specific_settings": {
     "gecko": {
-      "id": "cookie-guardian@ricardo.dev",
+      "id": "cookie-cutter@ricardo.dev",
       "strict_min_version": "115.0"
     }
   }

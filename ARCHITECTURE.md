@@ -1,4 +1,4 @@
-# Cookie Guardian — Code Explained
+# Cookie Cutter — Code Explained
 
 A deep dive into how the extension is built: each file, the data model, and how
 a cookie travels from "set by a site" to "explained, decided on, and enforced."
@@ -7,7 +7,7 @@ a cookie travels from "set by a site" to "explained, decided on, and enforced."
 
 ## 1. Big picture
 
-Cookie Guardian is scoped to **cookies, cookie banners, and privacy
+Cookie Cutter is scoped to **cookies, cookie banners, and privacy
 notices** — nothing else (no network-level blocking):
 
 ```

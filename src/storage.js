@@ -48,7 +48,7 @@ export function isKnownCategory(category) {
   return typeof category === "string" && hasOwn(DEFAULT_POLICY, category);
 }
 
-const CHOICE_LOCK = "cookie-guardian-choices";
+const CHOICE_LOCK = "cookie-cutter-choices";
 
 async function withChoiceLock(task) {
   const locks =

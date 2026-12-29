@@ -1167,7 +1167,7 @@ test("choice writes use the shared lock and keep concurrent choices", async () =
   assert.equal(decisionFor(state, "example.com", "analytics"), "allow");
   assert.equal(decisionFor(state, "example.com", "social"), "allow");
   assert.ok(mock.lockRequests.length >= 2);
-  assert.ok(mock.lockRequests.every((name) => name === "cookie-guardian-choices"));
+  assert.ok(mock.lockRequests.every((name) => name === "cookie-cutter-choices"));
 
   reset();
   await Promise.all([
@@ -1178,7 +1178,7 @@ test("choice writes use the shared lock and keep concurrent choices", async () =
   assert.equal(decisionFor(state, "example.com", "analytics"), "allow");
   assert.equal(decisionFor(state, "example.com", "social"), "allow");
   assert.ok(mock.lockRequests.length >= 2);
-  assert.ok(mock.lockRequests.every((name) => name === "cookie-guardian-choices"));
+  assert.ok(mock.lockRequests.every((name) => name === "cookie-cutter-choices"));
 
   reset();
   await setSitePolicy("example.com", "analytics", "allow");
@@ -1189,7 +1189,7 @@ test("choice writes use the shared lock and keep concurrent choices", async () =
   ]);
   state = await getState();
   assert.deepEqual(state.sites["example.com"], { analytics: "allow" });
-  assert.ok(mock.lockRequests.every((name) => name === "cookie-guardian-choices"));
+  assert.ok(mock.lockRequests.every((name) => name === "cookie-cutter-choices"));
 });
 
 test("choice writes fail and write nothing when navigator.locks is missing", async () => {

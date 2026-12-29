@@ -1,4 +1,4 @@
-# 🛡️ Cookie Guardian
+# 🛡️ Cookie Cutter
 
 A cross-browser (Chrome / Edge / Brave / Firefox) extension focused on
 **cookies, cookie banners, and privacy notices** — it reads the cookies a site
