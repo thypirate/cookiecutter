@@ -39,7 +39,7 @@ export const CATEGORIES = {
   social: {
     label: "Social",
     intrusive: true,
-    blurb: "Set by embedded social-network widgets that can track you across the web.",
+    blurb: "Set by social-network widgets, buttons and ad tags that can track you across the web.",
   },
   unknown: {
     label: "Unidentified",
@@ -233,6 +233,7 @@ const PROTECTED_RULES = [
   [/^(__cmp|__cf|euconsent|usercentrics|didomi|CookieConsent|cookieyes|osano|termly|cookieinformation|consentpro)/i, "necessary", null, "Consent-management cookie."],
   [/^__(Secure|Host)-/i, "necessary", null, "Security-scoped cookie (__Secure-/__Host- prefix) — usually login/session."],
   [/(^|_)(sess|session|sid|auth|token|login|jwt)($|_)/i, "necessary", null, "Likely a session or authentication cookie."],
+  [/^(?:[a-zA-Z0-9]*[a-z0-9])?(?:Session|SessionId|SessionID|Auth|Token|Login)$|^(?:session|sess|auth|login)(?:Id|ID|Token|Key)$/, "necessary", null, "Likely a session or authentication cookie."],
   [/csrf|xsrf|nonce/i, "necessary", null, "Security token (CSRF/XSRF protection)."],
 ];
 
@@ -269,6 +270,76 @@ const VENDOR_RULES = [
     category: "advertising",
     owner: "Google LLC",
     desc: "Google Ads — click/conversion tracking.",
+  },
+  {
+    match: (name) => name === "__gads" || name === "__gpi",
+    category: "advertising",
+    owner: "Google LLC",
+    desc: "Google advertising. Google also lists it for security.",
+  },
+  {
+    match: (name) => /^__(?:utmb|utmc|utmt|utmv|utmz)$/.test(name),
+    category: "analytics",
+    owner: "Google LLC",
+    desc: "Google Analytics (legacy) — visit statistics.",
+  },
+  {
+    match: (name) => /^_gat_UA-[0-9]+-[0-9]+$/.test(name),
+    category: "analytics",
+    owner: "Google LLC",
+    desc: "Google Analytics — throttles request rate.",
+  },
+  {
+    match: (name) => /^_gat_gtag_UA_[0-9]+_[0-9]+$/.test(name),
+    category: "analytics",
+    owner: "Google LLC",
+    desc: "Google Analytics — throttles request rate.",
+  },
+  {
+    match: (name) => /^_dc_gtm_UA-[0-9]+-[0-9]+$/.test(name),
+    category: "analytics",
+    owner: "Google LLC",
+    desc: "Google Tag Manager — throttles request rate.",
+  },
+  {
+    match: (name) =>
+      name === "hubspotutk" ||
+      name === "__hstc" ||
+      name === "__hssc" ||
+      name === "__hssrc",
+    category: "analytics",
+    owner: "HubSpot, Inc.",
+    desc: "HubSpot — analytics and visitor tracking.",
+  },
+  {
+    match: (name) => name === "_epik",
+    category: "social",
+    owner: "Pinterest",
+    desc: "Pinterest — remembers that you came from a Pinterest ad.",
+  },
+  {
+    match: (name) => name === "_derived_epik",
+    category: "social",
+    owner: "Pinterest",
+    desc: "Pinterest — recognises you when its other cookies are missing.",
+  },
+  {
+    match: (name) => name === "ajs_anonymous_id" || name === "ajs_user_id",
+    category: "analytics",
+    owner: "Segment",
+    desc: "Segment — product analytics.",
+  },
+  {
+    match: (name) => name === "_scid",
+    category: "advertising",
+    owner: "Snap Inc.",
+    desc: "Snap — advertising and measurement.",
+  },
+  {
+    match: (name) => name === "_twclid",
+    category: "advertising",
+    owner: "X Corp.",
+    desc: "X — advertising and measurement.",
   },
   {
     match: (name) => /^(?:_hjSession_|_hjSessionUser_)[0-9]+$/.test(name),

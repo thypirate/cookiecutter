@@ -6,6 +6,10 @@
 //   4. When the user rejects, the cookie is deleted.
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   mock,
   reset,
@@ -1888,5 +1892,372 @@ test('Refuse with acknowledge "true" or 1 still warns in both setters', async ()
     assert.equal(res.ok, false, `global ${JSON.stringify(value)}`);
     assert.equal(res.needsWarning, true, `global ${JSON.stringify(value)}`);
     assert.equal(mock.setCalls.length, 0, `global ${JSON.stringify(value)}`);
+  }
+});
+
+// ── Step 3c: more known trackers and protected login names ──────────────────
+const STEP3C_TRACKERS = [
+  ["__gads", "advertising", "Google LLC"],
+  ["__gpi", "advertising", "Google LLC"],
+  ["__utmb", "analytics", "Google LLC"],
+  ["__utmc", "analytics", "Google LLC"],
+  ["__utmt", "analytics", "Google LLC"],
+  ["__utmv", "analytics", "Google LLC"],
+  ["__utmz", "analytics", "Google LLC"],
+  ["_gat_UA-123-45", "analytics", "Google LLC"],
+  ["_gat_UA-1-2", "analytics", "Google LLC"],
+  ["_gat_gtag_UA_123_45", "analytics", "Google LLC"],
+  ["_gat_gtag_UA_1_2", "analytics", "Google LLC"],
+  ["_dc_gtm_UA-123-45", "analytics", "Google LLC"],
+  ["_dc_gtm_UA-1-2", "analytics", "Google LLC"],
+  ["hubspotutk", "analytics", "HubSpot, Inc."],
+  ["__hstc", "analytics", "HubSpot, Inc."],
+  ["__hssc", "analytics", "HubSpot, Inc."],
+  ["__hssrc", "analytics", "HubSpot, Inc."],
+  ["_epik", "social", "Pinterest"],
+  ["_derived_epik", "social", "Pinterest"],
+  ["ajs_anonymous_id", "analytics", "Segment"],
+  ["ajs_user_id", "analytics", "Segment"],
+  ["_scid", "advertising", "Snap Inc."],
+  ["_twclid", "advertising", "X Corp."],
+];
+
+const STEP3C_LOGIN_NAMES = [
+  "sessionId",
+  "sessionID",
+  "userSessionId",
+  "authToken",
+  "accessToken",
+  "refreshToken",
+  "idToken",
+  "userSession",
+  "userLogin",
+  "loginToken",
+  "liveAuth",
+];
+
+const STEP3C_NEAR_MISSES = [
+  "__gads_x",
+  "x__gads",
+  "__gpi2",
+  "__GADS",
+  "__utmx",
+  "__utmb2",
+  "__utm",
+  "_gat_custom",
+  "_gat_UA-1",
+  "_gat_UA-1-2-3",
+  "_gat_UA-a-1",
+  "_gat_UA--1",
+  "_gat_UA-1-",
+  "_gat_gtag_UA_1",
+  "_gat_gtag_UA_1_2_3",
+  "_gat_gtag_UA_a_1",
+  "_gat_gtag_UA__1",
+  "_gat_gtag_UA_1_",
+  "_dc_gtm_UA-1",
+  "_dc_gtm_UA-1-2-3",
+  "_dc_gtm_UA-a-1",
+  "_dc_gtm_UA--1",
+  "_dc_gtm_UA-1-",
+  "hubspotutk2",
+  "__hstc2",
+  "__hssc2",
+  "__hssrc2",
+  "__hstcx",
+  "_epik2",
+  "_derived_epik2",
+  "_epik_x",
+  "ajs_group_id",
+  "ajs_anonymous_id2",
+  "ajs_user_id2",
+  "_ajs_user_id",
+  "_scid_x",
+  "_Scid",
+  "_scidx",
+  "_twclid2",
+  "_TWCLID",
+  "x_twclid",
+];
+
+test("step 3c vendor rules match every new tracker name on any host", () => {
+  for (const domain of [".example.com", ".unrelated.test"]) {
+    for (const [name, category, owner] of STEP3C_TRACKERS) {
+      const info = classify(cookie(name, domain));
+      assert.equal(info.category, category, `${name}@${domain}`);
+      assert.equal(info.source, "vendor", `${name}@${domain}`);
+      assert.equal(info.inferred, false, `${name}@${domain}`);
+      assert.equal(info.owner, owner, `${name}@${domain}`);
+      assert.equal(info.intrusive, CATEGORIES[category].intrusive, `${name}@${domain}`);
+      assert.ok(info.desc, `${name}@${domain}`);
+    }
+  }
+});
+
+test("step 3c tracker near misses stay unknown", () => {
+  for (const name of STEP3C_NEAR_MISSES) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, "unknown", name);
+    assert.equal(info.source, "unknown", name);
+  }
+});
+
+test("step 3c login names are protected as necessary patterns", () => {
+  for (const name of STEP3C_LOGIN_NAMES) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, "necessary", name);
+    assert.equal(info.source, "pattern", name);
+    assert.equal(info.inferred, true, name);
+    assert.equal(
+      info.desc,
+      "Likely a session or authentication cookie.",
+      name
+    );
+  }
+});
+
+test("step 3c login near misses stay unknown and known trackers keep their category", () => {
+  for (const name of [
+    "list",
+    "author",
+    "Authority",
+    "tokenize",
+    "sessionCount",
+    "authorName",
+    "lastLoginDate",
+    "mytoken",
+  ]) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, "unknown", name);
+    assert.equal(info.source, "unknown", name);
+  }
+  for (const name of ["_hjSession_1", "_hjSessionUser_1"]) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, "analytics", name);
+    assert.equal(info.source, "vendor", name);
+  }
+  for (const [name, category] of STEP3C_TRACKERS) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, category, name);
+  }
+});
+
+test("step 3c excluded names stay unknown and _pinterest_sess stays protected", () => {
+  for (const name of [
+    "__gpi_optout",
+    "messagesUtk",
+    "cto_bundle",
+    "_rdt_uuid",
+  ]) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, "unknown", name);
+    assert.equal(info.source, "unknown", name);
+  }
+  for (const domain of [".example.com", ".pinterest.com", ".www.pinterest.com"]) {
+    const info = classify(cookie("_pinterest_sess", domain));
+    assert.equal(info.category, "necessary", domain);
+    assert.equal(info.source, "pattern", domain);
+    assert.equal(info.inferred, true, domain);
+  }
+});
+
+test("step 3c worker deletes __gads and hubspotutk by default", async () => {
+  for (const name of ["__gads", "hubspotutk"]) {
+    reset();
+    const c = cookie(name, ".example.com");
+    mock.cookies = [c];
+    await fireChanged(c);
+    assert.equal(mock.removeAttempts.length, 1, name);
+    assert.deepEqual(mock.removed, [name], name);
+  }
+});
+
+test("step 3c worker keeps login names and _pinterest_sess by default and after a confirmed Refuse of every category", async () => {
+  reset();
+  for (const name of STEP3C_LOGIN_NAMES) {
+    const c = cookie(name, ".example.com");
+    mock.cookies.push(c);
+    await fireChanged(c);
+  }
+  assert.equal(mock.removeAttempts.length, 0);
+  assert.deepEqual(mock.removed, []);
+  assert.equal(mock.cookies.length, STEP3C_LOGIN_NAMES.length);
+
+  const categories = [
+    "necessary",
+    "functional",
+    "analytics",
+    "advertising",
+    "social",
+    "unknown",
+  ];
+  const refuseAll = Object.fromEntries(categories.map((c) => [c, "refuse"]));
+  const ackAll = Object.fromEntries(categories.map((c) => [c, true]));
+  for (const name of [...STEP3C_LOGIN_NAMES, "_pinterest_sess"]) {
+    reset();
+    mock.store.policy = { ...refuseAll };
+    mock.store.policyAcks = { ...ackAll };
+    mock.store.sites = { "example.com": { ...refuseAll } };
+    mock.store.siteAcks = { "example.com": { ...ackAll } };
+    const c = cookie(name, ".example.com");
+    mock.cookies = [c];
+    await fireChanged(c);
+    assert.equal(mock.removeAttempts.length, 0, name);
+    assert.deepEqual(mock.removed, [], name);
+    assert.equal(mock.cookies.length, 1, name);
+  }
+});
+
+test("step 3c worker keeps excluded names and _pinterest_sess by default", async () => {
+  for (const name of [
+    "__gpi_optout",
+    "messagesUtk",
+    "cto_bundle",
+    "_rdt_uuid",
+    "_pinterest_sess",
+  ]) {
+    reset();
+    const info = classify(cookie(name, ".example.com"));
+    if (name === "_pinterest_sess") {
+      assert.equal(info.category, "necessary", name);
+    } else {
+      assert.equal(info.category, "unknown", name);
+    }
+    const c = cookie(name, ".example.com");
+    mock.cookies = [c];
+    await fireChanged(c);
+    assert.equal(mock.removeAttempts.length, 0, name);
+    assert.deepEqual(mock.removed, [], name);
+    assert.equal(mock.cookies.length, 1, name);
+  }
+});
+
+test("step 3c known tracker stays deleted by default with an old acknowledgement and no saved choice", async () => {
+  mock.store.policyAcks = { advertising: true };
+  mock.store.siteAcks = { "example.com": { advertising: true } };
+  const c = cookie("_gcl_aw", ".example.com");
+  mock.cookies = [c];
+  await fireChanged(c);
+  assert.equal(mock.removeAttempts.length, 1);
+  assert.deepEqual(mock.removed, ["_gcl_aw"]);
+  assert.equal(mock.cookies.length, 0);
+});
+
+test("step 3c review texts match the approved wording", () => {
+  const cases = [
+    ["__gads", "Google advertising. Google also lists it for security."],
+    ["__gpi", "Google advertising. Google also lists it for security."],
+    ["__utmb", "Google Analytics (legacy) — visit statistics."],
+    ["__utmc", "Google Analytics (legacy) — visit statistics."],
+    ["__utmt", "Google Analytics (legacy) — visit statistics."],
+    ["__utmv", "Google Analytics (legacy) — visit statistics."],
+    ["__utmz", "Google Analytics (legacy) — visit statistics."],
+    ["_epik", "Pinterest — remembers that you came from a Pinterest ad."],
+    [
+      "_derived_epik",
+      "Pinterest — recognises you when its other cookies are missing.",
+    ],
+  ];
+  for (const [name, text] of cases) {
+    assert.equal(classify(cookie(name, ".example.com")).desc, text, name);
+  }
+  assert.equal(
+    CATEGORIES.social.blurb,
+    "Set by social-network widgets, buttons and ad tags that can track you across the web."
+  );
+});
+
+test("step 3c every new tracker rule rejects x-prefix, x-suffix and swapped-case forms", () => {
+  const names = [
+    "__gads",
+    "__gpi",
+    "__utmb",
+    "__utmc",
+    "__utmt",
+    "__utmv",
+    "__utmz",
+    "_gat_UA-123-1",
+    "_gat_gtag_UA_123_1",
+    "_dc_gtm_UA-123-1",
+    "hubspotutk",
+    "__hstc",
+    "__hssc",
+    "__hssrc",
+    "_epik",
+    "_derived_epik",
+    "ajs_anonymous_id",
+    "ajs_user_id",
+    "_scid",
+    "_twclid",
+  ];
+  const swapCase = (text) =>
+    [...text]
+      .map((ch) =>
+        ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase()
+      )
+      .join("");
+  for (const name of names) {
+    for (const wrong of [`x${name}`, `${name}x`, swapCase(name)]) {
+      const info = classify(cookie(wrong, ".example.com"));
+      assert.equal(info.category, "unknown", `${wrong} (from ${name})`);
+      assert.equal(info.source, "unknown", `${wrong} (from ${name})`);
+    }
+  }
+});
+
+test("step 3c more login names are protected and two near misses stay unknown", () => {
+  for (const name of [
+    "sessKey",
+    "authKey",
+    "loginKey",
+    "v2SessionID",
+    "myAppToken",
+    "SessionId",
+  ]) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, "necessary", name);
+    assert.equal(info.source, "pattern", name);
+    assert.equal(info.inferred, true, name);
+    assert.equal(
+      info.desc,
+      "Likely a session or authentication cookie.",
+      name
+    );
+  }
+  for (const name of ["authKey2", "mysessId", "XAuth"]) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, "unknown", name);
+    assert.equal(info.source, "unknown", name);
+  }
+});
+
+test("step 3c login rule wins over a vendor rule in classification order", async () => {
+  const sourcePath = fileURLToPath(
+    new URL("../src/cookie-db.js", import.meta.url)
+  );
+  const original = fs.readFileSync(sourcePath, "utf8");
+  const marker = "const VENDOR_RULES = [";
+  assert.equal(original.split(marker).length - 1, 1, "vendor rules marker");
+  const patched = original.replace(
+    marker,
+    `${marker}
+  {
+    match: (name) => name === "authToken",
+    category: "advertising",
+    owner: "Test vendor",
+    desc: "Test vendor rule for authToken.",
+  },`
+  );
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cg-cookie-db-"));
+  try {
+    const copyPath = path.join(dir, "cookie-db.mjs");
+    fs.writeFileSync(copyPath, patched);
+    const copied = await import(pathToFileURL(copyPath).href);
+    const info = copied.classify(cookie("authToken", ".example.com"));
+    assert.equal(info.category, "necessary");
+    assert.equal(info.source, "pattern");
+    assert.equal(info.desc, "Likely a session or authentication cookie.");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

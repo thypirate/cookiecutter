@@ -89,10 +89,15 @@ Turns a raw cookie into a human explanation. It exports:
      `OptanonConsent` → OneTrust consent), using own properties only. Returns
      category + owner + description.
   3. **Protected name rules** — consent tools, security prefixes, session,
-     login and CSRF names, kept as necessary before vendor or loose guesses.
+     login (including camel-case login/session/token names) and CSRF names,
+     kept as necessary before vendor or loose guesses.
   4. **Vendor rules** — confirmed case-sensitive whole-name patterns with
-     narrow limits (Google Analytics/Ads, Hotjar, Microsoft, Matomo, Mixpanel,
-     Amplitude, Pinterest, LinkedIn `li_sugr`, WordPress logged-in names).
+     narrow limits (Google Analytics/Ads including `__gads`, `__gpi`,
+     `__utmb`, `__utmc`, `__utmt`, `__utmv`, `__utmz` and the
+     `_gat_UA-…`, `_gat_gtag_UA_…`, `_dc_gtm_UA-…` forms, Hotjar, Microsoft,
+     Matomo, Mixpanel, Amplitude, HubSpot, Pinterest including `_epik`/
+     `_derived_epik`, Segment, Snap `_scid`, X `_twclid`, LinkedIn `li_sugr`,
+     WordPress logged-in names).
   5. **Loose name rules** — name regex guesses such as `criteo`, `segment`,
      `heap`, `twitter`/`guest_id` and preference names.
   6. **`DOMAINS`** — if the name is unrecognized, the *setting domain* usually
