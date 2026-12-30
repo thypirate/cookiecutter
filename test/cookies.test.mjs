@@ -32,8 +32,8 @@ function cookie(name, domain, extra = {}) {
 // Import after helpers.mjs has installed globalThis.chrome. Importing
 // background.js also registers its cookies.onChanged + runtime.onMessage
 // listeners against the mock (a one-time side effect).
-const { classify, CATEGORIES } = await import("../src/cookie-db.js");
-const storage = await import("../src/storage.js");
+const { classify, CATEGORIES } = await import("../dist/src/cookie-db.js");
+const storage = await import("../dist/src/storage.js");
 const {
   decisionFor,
   getState,
@@ -146,7 +146,7 @@ async function sendSweep(message, { tab = {}, stores, sender } = {}) {
     ? sendMessage(message)
     : sendMessage(message, sender);
 }
-await import("../src/background.js");
+await import("../dist/src/background.js");
 
 test.beforeEach(() => reset());
 
@@ -2304,7 +2304,7 @@ test("step 3c more login names are protected and two near misses stay unknown", 
 
 test("step 3c login rule wins over a vendor rule in classification order", async () => {
   const sourcePath = fileURLToPath(
-    new URL("../src/cookie-db.js", import.meta.url)
+    new URL("../dist/src/cookie-db.js", import.meta.url)
   );
   const original = fs.readFileSync(sourcePath, "utf8");
   const marker = "const VENDOR_RULES = [";
@@ -4706,7 +4706,7 @@ test("step 4a2 round 1 group D content-script sender refused and valid senders a
 });
 
 test("step 4a2 round 1 group G pageOf, storeOf and ownFields direct", async () => {
-  const { pageOf, storeOf, ownFields } = await import("../src/page.js");
+  const { pageOf, storeOf, ownFields } = await import("../dist/src/page.js");
   assert.equal(pageOf(), null);
   assert.equal(pageOf(null), null);
   assert.equal(pageOf({}), null);

@@ -9,9 +9,9 @@ import {
   sendMessage as sendToWorker,
 } from "./helpers.mjs";
 
-const storage = await import("../src/storage.js");
-await import("../src/background.js");
-const POPUP_URL = new URL("../src/popup.js", import.meta.url).href;
+const storage = await import("../dist/src/storage.js");
+await import("../dist/src/background.js");
+const POPUP_URL = new URL("../dist/src/popup.js", import.meta.url).href;
 
 let loadCount = 0;
 let htmlAssignments = [];

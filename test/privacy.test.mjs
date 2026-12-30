@@ -16,8 +16,10 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 
-const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const ROOT = fileURLToPath(new URL("../dist", import.meta.url));
+const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const read = (rel) => readFileSync(path.join(ROOT, rel), "utf8");
+const readProject = (rel) => readFileSync(path.join(PROJECT_ROOT, rel), "utf8");
 const manifest = JSON.parse(read("manifest.json"));
 
 const ALLOWED_DIRECTIVES = {
@@ -592,15 +594,15 @@ test("scanner accepts benign local imports, CSS and runtime messages", () => {
 
 // ── Docs ─────────────────────────────────────────────────────────────────────
 test("README states the licence split and links both licences", () => {
-  const readme = read("README.md");
+  const readme = readProject("README.md");
   assert.match(readme, /\[MIT[^\]]*\]\(LICENSE\)/i);
   assert.match(readme, /CC BY-SA 3\.0/);
   assert.match(readme, /THIRD_PARTY_NOTICES\.md/);
 });
 
 test("README and ARCHITECTURE drop bridge and cloud instructions", () => {
-  const readme = read("README.md");
-  const arch = read("ARCHITECTURE.md");
+  const readme = readProject("README.md");
+  const arch = readProject("ARCHITECTURE.md");
   assert.doesNotMatch(readme, /^## AI \(placeholder\)/m);
   assert.doesNotMatch(readme, /hand those to a model/i);
   assert.doesNotMatch(arch, /`tabs` \(know the active site\)/);

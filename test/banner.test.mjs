@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const SRC = readFileSync(
-  fileURLToPath(new URL("../src/content.js", import.meta.url)),
+  fileURLToPath(new URL("../dist/src/content.js", import.meta.url)),
   "utf8"
 );
 

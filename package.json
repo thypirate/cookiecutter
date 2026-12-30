@@ -6,6 +6,12 @@
   "type": "module",
   "description": "Browser extension: explain, approve/refuse and auto-reject cookies and consent banners.",
   "scripts": {
-    "test": "node --test 'test/*.test.mjs'"
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test 'test/*.test.mjs'"
+  },
+  "devDependencies": {
+    "@types/chrome": "0.3.10",
+    "typescript": "6.0.3"
   }
 }
