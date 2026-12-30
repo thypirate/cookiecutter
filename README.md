@@ -17,7 +17,7 @@ site's own cookie-consent banner**.
 |-------|------|
 | [`src/cookie-db.js`](src/cookie-db.js) | Knowledge base + heuristics that map cookie names to a category and a plain-language description. |
 | [`src/storage.js`](src/storage.js) | Persists your global policy, per-site overrides and the auto-reject switch; resolves the effective decision for a cookie. |
-| [`src/background.js`](src/background.js) | Service worker. Watches `cookies.onChanged` and removes only refused cookies that are recognised or whose warning you confirmed (Necessary always stays). When you confirm Refuse it cleans up that site’s existing cookies in that category. Allow and the auto-reject switch delete nothing. Before every removal it rereads the saved choice and stops if it changed. If it cannot read the state or cookies, its answer carries `error: true`. |
+| [`src/background.js`](src/background.js) | Service worker. Watches `cookies.onChanged` and removes only refused cookies that are recognised or whose warning you confirmed (Necessary always stays). When you confirm Refuse it cleans up that site’s existing cookies in that category. Allow and the auto-reject switch delete nothing. Before every removal it rereads the saved choices. It stops if this site is no longer refused, and skips any cookie it may no longer delete. If it cannot read the state or cookies, its answer carries `error: true`. |
 | [`src/banner-db.js`](src/banner-db.js) | ~7,700 cookie-banner / privacy-notice hide selectors derived from the **EasyList Cookie List**. |
 | [`src/content.js`](src/content.js) | Content script that rejects cookie banners. It clicks a paired vendor reject button inside its own container, or an ordinary button only when its whole label is an allowed reject label and the surrounding panel clearly is a cookie-banner panel. When unsure it does not click. It runs only while the tab is visible; after 8 visible seconds with nothing clickable it hides known banners using `banner-db.js`. Toggle in the popup. |
 | [`src/popup.js`](src/popup.js) | The popup: lists the current site's cookies grouped by category with Allow / Refuse toggles. |
@@ -49,9 +49,10 @@ the same rule, and company-domain guesses always stay.
    (exact names and confirmed vendor names) are deleted by the
    `cookies.onChanged` watcher. Confirming Refuse also cleans up that site’s
    existing cookies in that category. Allow and the auto-reject switch delete
-   nothing. The sweep rereads the saved choice before every removal and stops
-   if the choice changed. A warning is skipped only when the same scope already
-   has a saved Refuse for that category with its acknowledgement. A name guess
+   nothing. The sweep rereads the saved choices before every removal. It stops if this
+   site is no longer refused, and skips any cookie it may no longer delete.
+   The warning is skipped only when every address the choice covers already
+   has a saved Refuse for that category and its own confirmation. A name guess
    or unknown cookie is deleted only after you explicitly refuse its category
    and confirm the warning. Guesses from the company domain and necessary
    cookies are always kept. The popup says how many cookies stay and why. If a

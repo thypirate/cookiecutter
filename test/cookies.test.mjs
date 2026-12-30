@@ -42,6 +42,24 @@ const {
   clearSitePolicy,
   DEFAULT_POLICY,
 } = storage;
+const STORE = "0";
+const place = (host, storeId = STORE) => ({ storeId, host });
+const keyPlace = (key, storeId = STORE) => ({ storeId, key });
+const keyFor = (host) => (host.includes(".") ? "." + host.replace(/^\./, "") : host);
+const setOwn = (obj, key, value) =>
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+const siteChoiceStore = (host, value, storeId = STORE) => {
+  const perKey = {};
+  for (const key of storage.siteKeys(host)) setOwn(perKey, key, value);
+  const outer = {};
+  setOwn(outer, storeId, perKey);
+  return outer;
+};
 await import("../src/background.js");
 
 test.beforeEach(() => reset());
@@ -331,12 +349,12 @@ test("cookie names constructor, __proto__ and toString are safe unknowns", () =>
 });
 
 test("a second site choice keeps the first choice on that site", async () => {
-  await setSitePolicy("example.com", "analytics", "allow");
-  await setSitePolicy("example.com", "social", "allow");
+  await setSitePolicy(place("example.com"), "analytics", "allow");
+  await setSitePolicy(place("example.com"), "social", "allow");
   const state = await getState();
-  assert.equal(decisionFor(state, "example.com", "analytics"), "allow");
-  assert.equal(decisionFor(state, "example.com", "social"), "allow");
-  assert.equal(decisionFor(state, "example.com", "advertising"), "refuse");
+  assert.equal(decisionFor(state, keyPlace(keyFor("example.com")), "analytics"), "allow");
+  assert.equal(decisionFor(state, keyPlace(keyFor("example.com")), "social"), "allow");
+  assert.equal(decisionFor(state, keyPlace(keyFor("example.com")), "advertising"), "refuse");
 });
 
 test("Google Ads rule rejects _gac_note", () => {
@@ -360,34 +378,36 @@ test("a new global choice stores only that category and keeps explicit choices",
     social: "allow",
   });
   const state = await getState();
-  assert.equal(decisionFor(state, "example.com", "analytics"), "allow");
-  assert.equal(decisionFor(state, "example.com", "social"), "allow");
-  assert.equal(decisionFor(state, "example.com", "advertising"), "refuse");
+  assert.equal(decisionFor(state, keyPlace(keyFor("example.com")), "analytics"), "allow");
+  assert.equal(decisionFor(state, keyPlace(keyFor("example.com")), "social"), "allow");
+  assert.equal(decisionFor(state, keyPlace(keyFor("example.com")), "advertising"), "refuse");
 });
 
-test("site names constructor, __proto__ and toString are stored as own properties", async () => {
-  for (const name of ["constructor", "__proto__", "toString"]) {
-    await setSitePolicy(name, "analytics", "allow");
+test("site names constructor, __proto__ and tostring are stored as own properties and toString is not a host", async () => {
+  for (const name of ["constructor", "__proto__", "tostring"]) {
+    await setSitePolicy(place(name), "analytics", "allow");
     const state = await getState();
-    assert.equal(decisionFor(state, name, "analytics"), "allow", name);
-    assert.equal(decisionFor(state, name, "advertising"), "refuse", name);
+    assert.equal(decisionFor(state, keyPlace(keyFor(name)), "analytics"), "allow", name);
+    assert.equal(decisionFor(state, keyPlace(keyFor(name)), "advertising"), "refuse", name);
     assert.equal(
-      decisionFor(state, name, "toString"),
+      decisionFor(state, keyPlace(keyFor(name)), "toString"),
       undefined,
       `${name}: no inherited category`
     );
     assert.equal(
-      Object.prototype.hasOwnProperty.call(mock.store.sites, name),
+      Object.prototype.hasOwnProperty.call(mock.store.siteChoices["0"], name),
       true,
       `${name}: own site key`
     );
   }
   const state = await getState();
-  assert.equal(decisionFor(state, "example.com", "analytics"), "refuse");
-  await clearSitePolicy("__proto__");
+  assert.equal(decisionFor(state, keyPlace(keyFor("example.com")), "analytics"), "refuse");
+  const rejected = await setSitePolicy(place("toString"), "analytics", "allow");
+  assert.equal(rejected.error, "invalid-site");
+  await clearSitePolicy(place("__proto__"));
   const after = await getState();
-  assert.equal(decisionFor(after, "__proto__", "analytics"), "refuse");
-  assert.equal(decisionFor(after, "constructor", "analytics"), "allow");
+  assert.equal(decisionFor(after, keyPlace(keyFor("__proto__")), "analytics"), "refuse");
+  assert.equal(decisionFor(after, keyPlace(keyFor("constructor")), "analytics"), "allow");
 });
 
 test("worker defaults: known vendor tracker deleted; login, li_at and unknown kept", async () => {
@@ -446,18 +466,18 @@ test("non-explicit cookie changes are ignored (no delete loops)", async () => {
 
 // ── Requirement 3: when the user accepts, the cookie is kept ────────────────
 test("after the user Allows analytics for a site, its cookie is kept", async () => {
-  await setSitePolicy("example.com", "analytics", "allow");
+  await setSitePolicy(place("example.com"), "analytics", "allow");
   const state = await getState();
-  assert.equal(decisionFor(state, "example.com", "analytics"), "allow");
+  assert.equal(decisionFor(state, keyPlace(keyFor("example.com")), "analytics"), "allow");
 
   await fireChanged(cookie("_ga", ".example.com"));
   assert.deepEqual(mock.removed, [], "allowed analytics cookie survives");
 });
 
 test("a per-site allow does not leak to other sites", async () => {
-  await setSitePolicy("example.com", "analytics", "allow");
+  await setSitePolicy(place("example.com"), "analytics", "allow");
   const state = await getState();
-  assert.equal(decisionFor(state, "other.com", "analytics"), "refuse");
+  assert.equal(decisionFor(state, keyPlace(keyFor("other.com")), "analytics"), "refuse");
 
   const c = cookie("_ga", ".other.com");
   mock.cookies = [c];
@@ -468,7 +488,7 @@ test("a per-site allow does not leak to other sites", async () => {
 // ── Requirement 4 (retroactive): rejecting sweeps already-stored cookies ────
 test("switching a site to Refuse sweeps cookies already in the jar", async () => {
   // User had allowed analytics and a cookie accumulated...
-  await setSitePolicy("example.com", "analytics", "allow");
+  await setSitePolicy(place("example.com"), "analytics", "allow");
   mock.cookies = [
     cookie("_ga", ".example.com"),
     cookie("_gid", ".example.com"),
@@ -476,13 +496,14 @@ test("switching a site to Refuse sweeps cookies already in the jar", async () =>
     cookie("_ga", ".unrelated.com"), // different site — must stay
   ];
   // ...now they change their mind and confirm Refuse.
-  const refused = await setSitePolicy("example.com", "analytics", "refuse", {
+  const refused = await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   assert.equal(refused.ok, true);
   const res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "analytics",
   });
 
@@ -498,10 +519,13 @@ test("getState keeps stored choices separate from defaults", async () => {
   assert.deepEqual(state.storedPolicy, {});
   assert.equal(state.policy.analytics, "refuse");
 
-  await setSitePolicy("example.com", "analytics", "allow");
+  await setSitePolicy(place("example.com"), "analytics", "allow");
   state = await getState();
   assert.deepEqual(state.storedPolicy, {});
-  assert.deepEqual(state.sites, { "example.com": { analytics: "allow" } });
+  assert.deepEqual(
+    state.siteChoices,
+    siteChoiceStore("example.com", { analytics: "allow" })
+  );
 
   await setGlobalPolicy("social", "allow");
   state = await getState();
@@ -510,7 +534,7 @@ test("getState keeps stored choices separate from defaults", async () => {
 });
 
 test("Refuse needs acknowledgement: nothing is written and Necessary cannot be refused", async () => {
-  const site = await setSitePolicy("example.com", "analytics", "refuse");
+  const site = await setSitePolicy(place("example.com"), "analytics", "refuse");
   assert.equal(site.ok, false);
   assert.equal(site.needsWarning, true);
   assert.deepEqual(mock.store, {});
@@ -522,8 +546,7 @@ test("Refuse needs acknowledgement: nothing is written and Necessary cannot be r
   assert.deepEqual(mock.store, {});
   assert.equal(mock.setCalls.length, 0);
 
-  const siteNecessary = await setSitePolicy(
-    "example.com",
+  const siteNecessary = await setSitePolicy(place("example.com"),
     "necessary",
     "refuse",
     { acknowledge: true }
@@ -540,26 +563,25 @@ test("Refuse needs acknowledgement: nothing is written and Necessary cannot be r
 });
 
 test("confirmed Refuse saves choice and acknowledgement together, per scope and category", async () => {
-  const res = await setSitePolicy("example.com", "analytics", "refuse", {
+  const res = await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   assert.equal(res.ok, true);
   assert.equal(mock.setCalls.length, 1);
-  assert.deepEqual(Object.keys(mock.setCalls[0]).sort(), ["siteAcks", "sites"]);
-  assert.equal(mock.store.sites["example.com"].analytics, "refuse");
-  assert.equal(mock.store.siteAcks["example.com"].analytics, true);
+  assert.deepEqual(Object.keys(mock.setCalls[0]).sort(), ["siteChoiceAcks", "siteChoices"]);
+  assert.equal(mock.store.siteChoices["0"]["example.com"].analytics, "refuse");
+  assert.equal(mock.store.siteChoiceAcks["0"]["example.com"].analytics, true);
 
-  const again = await setSitePolicy("example.com", "analytics", "refuse");
+  const again = await setSitePolicy(place("example.com"), "analytics", "refuse");
   assert.equal(again.ok, true);
   assert.notEqual(again.needsWarning, true);
 
-  const otherCategory = await setSitePolicy(
-    "example.com",
+  const otherCategory = await setSitePolicy(place("example.com"),
     "social",
     "refuse"
   );
   assert.equal(otherCategory.needsWarning, true);
-  assert.equal(mock.store.sites["example.com"].social, undefined);
+  assert.equal(mock.store.siteChoices["0"]["example.com"].social, undefined);
 
   const global = await setGlobalPolicy("advertising", "refuse", {
     acknowledge: true,
@@ -569,39 +591,37 @@ test("confirmed Refuse saves choice and acknowledgement together, per scope and 
   assert.deepEqual(Object.keys(globalCall).sort(), ["policy", "policyAcks"]);
 
   // A global acknowledgement does not cover a site Refuse.
-  const otherSite = await setSitePolicy("other.com", "advertising", "refuse");
+  const otherSite = await setSitePolicy(place("other.com"), "advertising", "refuse");
   assert.equal(otherSite.needsWarning, true);
-  assert.equal(mock.store.sites["other.com"], undefined);
+  assert.equal(mock.store.siteChoices["0"]["other.com"], undefined);
 
   // A site acknowledgement covers only that site.
-  const exampleAd = await setSitePolicy(
-    "example.com",
+  const exampleAd = await setSitePolicy(place("example.com"),
     "advertising",
     "refuse",
     { acknowledge: true }
   );
   assert.equal(exampleAd.ok, true);
-  assert.equal(mock.store.sites["example.com"].advertising, "refuse");
-  assert.equal(mock.store.siteAcks["other.com"], undefined);
+  assert.equal(mock.store.siteChoices["0"]["example.com"].advertising, "refuse");
+  assert.equal(mock.store.siteChoiceAcks["0"]["other.com"], undefined);
 });
 
 test("Allow and reset remove acknowledgements", async () => {
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   await setGlobalPolicy("analytics", "refuse", { acknowledge: true });
 
   const before = mock.setCalls.length;
-  await setSitePolicy("example.com", "analytics", "allow");
+  await setSitePolicy(place("example.com"), "analytics", "allow");
   assert.equal(mock.setCalls.length, before + 1);
-  assert.equal(mock.store.sites["example.com"].analytics, "allow");
+  assert.equal(mock.store.siteChoices["0"]["example.com"].analytics, "allow");
   assert.equal(
-    mock.store.siteAcks?.["example.com"]?.analytics,
+    mock.store.siteChoiceAcks?.["0"]?.["example.com"]?.analytics,
     undefined
   );
 
-  const refusedAgain = await setSitePolicy(
-    "example.com",
+  const refusedAgain = await setSitePolicy(place("example.com"),
     "analytics",
     "refuse"
   );
@@ -612,13 +632,13 @@ test("Allow and reset remove acknowledgements", async () => {
   const globalAgain = await setGlobalPolicy("analytics", "refuse");
   assert.equal(globalAgain.needsWarning, true);
 
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
-  await clearSitePolicy("example.com");
+  await clearSitePolicy(place("example.com"));
   const state = await getState();
-  assert.equal(state.sites["example.com"], undefined);
-  assert.equal(state.siteAcks["example.com"], undefined);
+  assert.equal(state.siteChoices?.["0"]?.["example.com"], undefined);
+  assert.equal(state.siteChoiceAcks?.["0"]?.["example.com"], undefined);
 });
 
 test("shared decision follows the table for every source, scope and acknowledgement", async () => {
@@ -678,9 +698,9 @@ test("shared decision follows the table for every source, scope and acknowledgem
         label: "site refuse without acknowledgement",
         origin: "site",
         setup: async () => {
-          mock.store.sites = {
-            [fixture.site]: { [fixture.category]: "refuse" },
-          };
+          mock.store.siteChoices = siteChoiceStore(fixture.site, {
+            [fixture.category]: "refuse",
+          });
         },
         expected: (source) =>
           source === "exact" || source === "vendor" ? "delete" : "keep",
@@ -690,7 +710,7 @@ test("shared decision follows the table for every source, scope and acknowledgem
         origin: "site",
         setup: async () => {
           await setSitePolicy(
-            fixture.site,
+            place(fixture.site),
             fixture.category,
             "refuse",
             { acknowledge: true }
@@ -723,7 +743,7 @@ test("shared decision follows the table for every source, scope and acknowledgem
       reset();
       await scenario.setup();
       const state = await getState();
-      const result = storage.decide(state, fixture.site, info);
+      const result = storage.decide(state, keyPlace(keyFor(fixture.site)), info);
       const label = `${fixture.source}/${scenario.label}`;
       assert.ok(names.includes(fixture.source));
       assert.equal(result.action, scenario.expected(fixture.source), label);
@@ -743,24 +763,24 @@ test("Necessary keeps every source even with a stored confirmed Refuse", async (
   ];
   for (const [name, domain, site, source] of fixtures) {
     reset();
-    mock.store.sites = { [site]: { necessary: "refuse" } };
-    mock.store.siteAcks = { [site]: { necessary: true } };
+    mock.store.siteChoices = siteChoiceStore(site, { necessary: "refuse" });
+    mock.store.siteChoiceAcks = siteChoiceStore(site, { necessary: true });
     const info = classify(cookie(name, domain));
     assert.equal(info.category, "necessary", name);
     assert.equal(info.source, source, name);
     const state = await getState();
-    const result = storage.decide(state, site, info);
+    const result = storage.decide(state, keyPlace(keyFor(site)), info);
     assert.equal(result.action, "keep", name);
     assert.equal(result.reason, "necessary", name);
   }
 
   reset();
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   const state = await getState();
   assert.equal(
-    storage.decide(state, "example.com", {
+    storage.decide(state, keyPlace(keyFor("example.com")), {
       category: "analytics",
       source: "bogus",
     }).origin,
@@ -771,7 +791,7 @@ test("Necessary keeps every source even with a stored confirmed Refuse", async (
     { category: "madeUpCategory", source: "exact" },
     {},
   ]) {
-    const result = storage.decide(state, "example.com", info);
+    const result = storage.decide(state, keyPlace(keyFor("example.com")), info);
     assert.equal(result.action, "keep", JSON.stringify(info));
   }
 });
@@ -826,25 +846,28 @@ test("worker keeps Necessary cookies even with a confirmed Refuse of every categ
       mock.store.policy = { ...allRefuse };
       mock.store.policyAcks = { ...allAck };
     } else {
-      const sites = {};
-      const siteAcks = {};
+      const choices = {};
+      const acks = {};
       for (const [, domain] of necessaryCookies) {
-        const site = storage.baseDomain(domain);
-        Object.defineProperty(sites, site, {
-          value: { ...allRefuse },
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
-        Object.defineProperty(siteAcks, site, {
-          value: { ...allAck },
-          enumerable: true,
-          configurable: true,
-          writable: true,
-        });
+        const host = domain.replace(/^\./, "");
+        for (const key of storage.siteKeys(host)) {
+          if (Object.prototype.hasOwnProperty.call(choices, key)) continue;
+          Object.defineProperty(choices, key, {
+            value: { ...allRefuse },
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          });
+          Object.defineProperty(acks, key, {
+            value: { ...allAck },
+            enumerable: true,
+            configurable: true,
+            writable: true,
+          });
+        }
       }
-      mock.store.sites = sites;
-      mock.store.siteAcks = siteAcks;
+      mock.store.siteChoices = { "0": choices };
+      mock.store.siteChoiceAcks = { "0": acks };
     }
 
     for (const [name, domain] of necessaryCookies) {
@@ -874,9 +897,9 @@ test("name guesses and unknowns are deleted only after a confirmed Refuse from t
       // Older explicit Refuse without acknowledgement: kept.
       reset();
       if (scope === "site") {
-        mock.store.sites = {
-          "example.com": { [category]: "refuse" },
-        };
+        mock.store.siteChoices = siteChoiceStore("example.com", {
+          [category]: "refuse",
+        });
       } else {
         mock.store.policy = { [category]: "refuse" };
       }
@@ -888,7 +911,7 @@ test("name guesses and unknowns are deleted only after a confirmed Refuse from t
       // Confirmed explicit Refuse from the same scope: deleted.
       reset();
       if (scope === "site") {
-        await setSitePolicy("example.com", category, "refuse", {
+        await setSitePolicy(place("example.com"), category, "refuse", {
           acknowledge: true,
         });
       } else {
@@ -904,7 +927,7 @@ test("name guesses and unknowns are deleted only after a confirmed Refuse from t
   // A global acknowledgement does not cover a site Refuse.
   reset();
   await setGlobalPolicy("social", "refuse", { acknowledge: true });
-  mock.store.sites = { "example.com": { social: "refuse" } };
+  mock.store.siteChoices = siteChoiceStore("example.com", { social: "refuse" });
   const c = cookie("guest_id", ".example.com");
   mock.cookies = [c];
   await fireChanged(c);
@@ -913,28 +936,28 @@ test("name guesses and unknowns are deleted only after a confirmed Refuse from t
 
 test("site and global choices win over each other and stay per category", async () => {
   await setGlobalPolicy("analytics", "refuse", { acknowledge: true });
-  await setSitePolicy("example.com", "analytics", "allow");
+  await setSitePolicy(place("example.com"), "analytics", "allow");
   let state = await getState();
   assert.equal(
-    storage.decide(state, "example.com", classify(cookie("_ga", ".example.com")))
+    storage.decide(state, keyPlace(keyFor("example.com")), classify(cookie("_ga", ".example.com")))
       .action,
     "keep"
   );
   assert.equal(
-    storage.decide(state, "other.com", classify(cookie("_ga", ".other.com")))
+    storage.decide(state, keyPlace(keyFor("other.com")), classify(cookie("_ga", ".other.com")))
       .action,
     "delete"
   );
 
   await setGlobalPolicy("advertising", "allow");
-  await setSitePolicy("example.com", "advertising", "refuse", {
+  await setSitePolicy(place("example.com"), "advertising", "refuse", {
     acknowledge: true,
   });
   state = await getState();
   assert.equal(
     storage.decide(
       state,
-      "example.com",
+      keyPlace(keyFor("example.com")),
       classify(cookie("_gcl_aw", ".example.com"))
     ).action,
     "delete"
@@ -942,20 +965,20 @@ test("site and global choices win over each other and stay per category", async 
   assert.equal(
     storage.decide(
       state,
-      "other.com",
+      keyPlace(keyFor("other.com")),
       classify(cookie("_gcl_aw", ".other.com"))
     ).action,
     "keep"
   );
 
-  await setSitePolicy("example.com", "social", "refuse", {
+  await setSitePolicy(place("example.com"), "social", "refuse", {
     acknowledge: true,
   });
   state = await getState();
-  assert.equal(state.sites["example.com"].analytics, "allow");
-  assert.equal(state.sites["example.com"].advertising, "refuse");
-  assert.equal(state.sites["example.com"].social, "refuse");
-  assert.equal(state.sites["other.com"], undefined);
+  assert.equal(state.siteChoices?.["0"]?.["example.com"].analytics, "allow");
+  assert.equal(state.siteChoices?.["0"]?.["example.com"].advertising, "refuse");
+  assert.equal(state.siteChoices?.["0"]?.["example.com"].social, "refuse");
+  assert.equal(state.siteChoices?.["0"]?.["other.com"], undefined);
 });
 
 test("removal events do nothing and overwrite followed by explicit acts once", async () => {
@@ -977,7 +1000,7 @@ test("removal events do nothing and overwrite followed by explicit acts once", a
 });
 
 test("sweep removes only the requested category using the shared decision", async () => {
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   mock.cookies = [
@@ -991,7 +1014,8 @@ test("sweep removes only the requested category using the shared decision", asyn
   ];
   const res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "analytics",
   });
   assert.deepEqual(res, { removed: 2, kept: 0, failed: 0 });
@@ -1012,14 +1036,15 @@ test("sweep removes only the requested category using the shared decision", asyn
 });
 
 test("sweep with an older unacknowledged Refuse deletes only exact and vendor cookies", async () => {
-  mock.store.sites = { "example.com": { analytics: "refuse" } };
+  mock.store.siteChoices = siteChoiceStore("example.com", { analytics: "refuse" });
   mock.cookies = [
     cookie("_ga", ".example.com"),
     cookie("segment_probe", ".example.com"),
   ];
   const res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "analytics",
   });
   assert.deepEqual(res, { removed: 1, kept: 1, failed: 0 });
@@ -1027,7 +1052,7 @@ test("sweep with an older unacknowledged Refuse deletes only exact and vendor co
 });
 
 test("sweep refuses untrusted senders, unknown or Necessary categories and a changed choice", async () => {
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   mock.cookies = [
@@ -1036,7 +1061,8 @@ test("sweep refuses untrusted senders, unknown or Necessary categories and a cha
   ];
   const msg = {
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "analytics",
   };
   const attempts = [
@@ -1063,18 +1089,19 @@ test("sweep refuses untrusted senders, unknown or Necessary categories and a cha
     assert.equal(mock.cookies.length, 2, label);
   }
 
-  mock.store.sites["example.com"].necessary = "refuse";
-  mock.store.siteAcks["example.com"].necessary = true;
+  mock.store.siteChoices["0"]["example.com"].necessary = "refuse";
+  mock.store.siteChoiceAcks["0"]["example.com"].necessary = true;
   mock.cookies.push(cookie("sessionid", ".example.com"));
   let res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "necessary",
   });
   assert.deepEqual(res, { removed: 0, kept: 0, failed: 0 });
   assert.deepEqual(mock.removed, []);
 
-  await setSitePolicy("example.com", "analytics", "allow");
+  await setSitePolicy(place("example.com"), "analytics", "allow");
   res = await sendMessage(msg);
   assert.deepEqual(res, { removed: 0, kept: 0, failed: 0 });
   assert.deepEqual(mock.removed, []);
@@ -1085,7 +1112,8 @@ test("sweep stops when a refusal is only the default, not an explicit choice", a
   mock.cookies = [cookie("_ga", ".example.com")];
   const res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "analytics",
   });
   assert.deepEqual(res, { removed: 0, kept: 0, failed: 0 });
@@ -1097,8 +1125,8 @@ test("a default refusal is never treated as an explicit choice", async () => {
   mock.store.policyAcks = { social: true };
   const state = await getState();
   const pattern = storage.decide(
-    state,
-    "example.com",
+      state,
+      keyPlace(keyFor("example.com")),
     classify(cookie("guest_id", ".example.com"))
   );
   assert.equal(pattern.action, "keep");
@@ -1106,8 +1134,8 @@ test("a default refusal is never treated as an explicit choice", async () => {
   assert.equal(pattern.reason, "name-guess");
 
   const exact = storage.decide(
-    state,
-    "example.com",
+      state,
+      keyPlace(keyFor("example.com")),
     classify(cookie("VISITOR_INFO1_LIVE", ".example.com"))
   );
   assert.equal(exact.action, "delete");
@@ -1115,12 +1143,12 @@ test("a default refusal is never treated as an explicit choice", async () => {
 });
 
 test("sweep accepts the popup sender with a tab and query or hash", async () => {
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   mock.cookies = [cookie("_ga", ".example.com")];
   const res = await sendMessage(
-    { type: "sweep", domain: "example.com", category: "analytics" },
+    { type: "sweep", storeId: "0", host: "example.com", category: "analytics" },
     {
       id: mock.runtimeId,
       url: `${mock.popupUrl}?x=1#frag`,
@@ -1134,7 +1162,7 @@ test("sweep accepts the popup sender with a tab and query or hash", async () => 
 test("sweep counts null and thrown removals as failed and still answers", async () => {
   for (const mode of ["null", "throw"]) {
     reset();
-    await setSitePolicy("example.com", "analytics", "refuse", {
+    await setSitePolicy(place("example.com"), "analytics", "refuse", {
       acknowledge: true,
     });
     mock.cookies = [
@@ -1149,7 +1177,8 @@ test("sweep counts null and thrown removals as failed and still answers", async 
           };
     const res = await sendMessage({
       type: "sweep",
-      domain: "example.com",
+      storeId: "0",
+      host: "example.com",
       category: "analytics",
     });
     assert.deepEqual(res, { removed: 0, kept: 0, failed: 2 }, mode);
@@ -1160,12 +1189,12 @@ test("sweep counts null and thrown removals as failed and still answers", async 
 // ── Step 3b review round 1: points 1 to 5 ───────────────────────────────────
 test("choice writes use the shared lock and keep concurrent choices", async () => {
   await Promise.all([
-    setSitePolicy("example.com", "analytics", "allow"),
-    setSitePolicy("example.com", "social", "allow"),
+    setSitePolicy(place("example.com"), "analytics", "allow"),
+    setSitePolicy(place("example.com"), "social", "allow"),
   ]);
   let state = await getState();
-  assert.equal(decisionFor(state, "example.com", "analytics"), "allow");
-  assert.equal(decisionFor(state, "example.com", "social"), "allow");
+  assert.equal(decisionFor(state, keyPlace(keyFor("example.com")), "analytics"), "allow");
+  assert.equal(decisionFor(state, keyPlace(keyFor("example.com")), "social"), "allow");
   assert.ok(mock.lockRequests.length >= 2);
   assert.ok(mock.lockRequests.every((name) => name === "cookie-cutter-choices"));
 
@@ -1175,31 +1204,31 @@ test("choice writes use the shared lock and keep concurrent choices", async () =
     setGlobalPolicy("social", "allow"),
   ]);
   state = await getState();
-  assert.equal(decisionFor(state, "example.com", "analytics"), "allow");
-  assert.equal(decisionFor(state, "example.com", "social"), "allow");
+  assert.equal(decisionFor(state, keyPlace(keyFor("example.com")), "analytics"), "allow");
+  assert.equal(decisionFor(state, keyPlace(keyFor("example.com")), "social"), "allow");
   assert.ok(mock.lockRequests.length >= 2);
   assert.ok(mock.lockRequests.every((name) => name === "cookie-cutter-choices"));
 
   reset();
-  await setSitePolicy("example.com", "analytics", "allow");
-  await setSitePolicy("example.com", "social", "allow");
+  await setSitePolicy(place("example.com"), "analytics", "allow");
+  await setSitePolicy(place("example.com"), "social", "allow");
   await Promise.all([
-    clearSitePolicy("example.com"),
-    setSitePolicy("example.com", "analytics", "allow"),
+    clearSitePolicy(place("example.com")),
+    setSitePolicy(place("example.com"), "analytics", "allow"),
   ]);
   state = await getState();
-  assert.deepEqual(state.sites["example.com"], { analytics: "allow" });
+  assert.deepEqual(state.siteChoices?.["0"]?.["example.com"], { analytics: "allow" });
   assert.ok(mock.lockRequests.every((name) => name === "cookie-cutter-choices"));
 });
 
 test("choice writes fail and write nothing when navigator.locks is missing", async () => {
   setLocksAvailable(false);
   try {
-    const site = await setSitePolicy("example.com", "analytics", "allow");
+    const site = await setSitePolicy(place("example.com"), "analytics", "allow");
     assert.equal(site?.ok, false);
     const global = await setGlobalPolicy("analytics", "allow");
     assert.equal(global?.ok, false);
-    const cleared = await clearSitePolicy("example.com");
+    const cleared = await clearSitePolicy(place("example.com"));
     assert.equal(cleared?.ok, false);
     assert.equal(mock.setCalls.length, 0);
     assert.deepEqual(mock.store, {});
@@ -1215,7 +1244,7 @@ test("a saved acknowledgement only skips the warning with a saved Refuse", async
         "flag alone",
         () => {
           if (scope === "site") {
-            mock.store.siteAcks = { "example.com": { analytics: true } };
+            mock.store.siteChoiceAcks = siteChoiceStore("example.com", { analytics: true });
           } else {
             mock.store.policyAcks = { analytics: true };
           }
@@ -1226,8 +1255,8 @@ test("a saved acknowledgement only skips the warning with a saved Refuse", async
         "flag beside Allow",
         () => {
           if (scope === "site") {
-            mock.store.sites = { "example.com": { analytics: "allow" } };
-            mock.store.siteAcks = { "example.com": { analytics: true } };
+            mock.store.siteChoices = siteChoiceStore("example.com", { analytics: "allow" });
+            mock.store.siteChoiceAcks = siteChoiceStore("example.com", { analytics: true });
           } else {
             mock.store.policy = { analytics: "allow" };
             mock.store.policyAcks = { analytics: true };
@@ -1239,8 +1268,8 @@ test("a saved acknowledgement only skips the warning with a saved Refuse", async
         "saved Refuse with a non-true flag",
         () => {
           if (scope === "site") {
-            mock.store.sites = { "example.com": { analytics: "refuse" } };
-            mock.store.siteAcks = { "example.com": { analytics: "true" } };
+            mock.store.siteChoices = siteChoiceStore("example.com", { analytics: "refuse" });
+            mock.store.siteChoiceAcks = siteChoiceStore("example.com", { analytics: "true" });
           } else {
             mock.store.policy = { analytics: "refuse" };
             mock.store.policyAcks = { analytics: 1 };
@@ -1252,8 +1281,8 @@ test("a saved acknowledgement only skips the warning with a saved Refuse", async
         "saved Refuse with an exact true flag",
         () => {
           if (scope === "site") {
-            mock.store.sites = { "example.com": { analytics: "refuse" } };
-            mock.store.siteAcks = { "example.com": { analytics: true } };
+            mock.store.siteChoices = siteChoiceStore("example.com", { analytics: "refuse" });
+            mock.store.siteChoiceAcks = siteChoiceStore("example.com", { analytics: true });
           } else {
             mock.store.policy = { analytics: "refuse" };
             mock.store.policyAcks = { analytics: true };
@@ -1266,7 +1295,7 @@ test("a saved acknowledgement only skips the warning with a saved Refuse", async
       setup();
       const res =
         scope === "site"
-          ? await setSitePolicy("example.com", "analytics", "refuse")
+          ? await setSitePolicy(place("example.com"), "analytics", "refuse")
           : await setGlobalPolicy("analytics", "refuse");
       const tag = `${scope}/${label}`;
       if (expectWarning) {
@@ -1281,7 +1310,7 @@ test("a saved acknowledgement only skips the warning with a saved Refuse", async
 });
 
 test("sweep rereads the saved choice before each removal and stops if it changed", async () => {
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   mock.cookies = [
@@ -1291,10 +1320,11 @@ test("sweep rereads the saved choice before each removal and stops if it changed
   let removals = 0;
   mock.removeImpl = async (details) => {
     removals++;
-    mock.store.sites = {
-      ...mock.store.sites,
-      "example.com": { ...mock.store.sites["example.com"], analytics: "allow" },
-    };
+    const changed = { ...mock.store.siteChoices["0"] };
+    for (const key of storage.siteKeys("example.com")) {
+      changed[key] = { ...changed[key], analytics: "allow" };
+    }
+    mock.store.siteChoices = { ...mock.store.siteChoices, "0": changed };
     const host = new URL(details.url).hostname;
     const index = mock.cookies.findIndex(
       (c) => c.name === details.name && c.domain.replace(/^\./, "") === host
@@ -1304,7 +1334,8 @@ test("sweep rereads the saved choice before each removal and stops if it changed
   };
   const res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "analytics",
   });
   assert.equal(removals, 1);
@@ -1313,7 +1344,7 @@ test("sweep rereads the saved choice before each removal and stops if it changed
 });
 
 test("sweep re-decides each cookie with the renewed state", async () => {
-  await setSitePolicy("example.com", "unknown", "refuse", {
+  await setSitePolicy(place("example.com"), "unknown", "refuse", {
     acknowledge: true,
   });
   mock.cookies = [
@@ -1323,11 +1354,15 @@ test("sweep re-decides each cookie with the renewed state", async () => {
   let removals = 0;
   mock.removeImpl = async (details) => {
     removals++;
-    const nextAcks = { ...mock.store.siteAcks["example.com"] };
-    delete nextAcks.unknown;
-    mock.store.siteAcks = {
-      ...mock.store.siteAcks,
-      "example.com": nextAcks,
+    const changedAcks = {};
+    for (const [key, value] of Object.entries(mock.store.siteChoiceAcks["0"])) {
+      const next = { ...value };
+      delete next.unknown;
+      changedAcks[key] = next;
+    }
+    mock.store.siteChoiceAcks = {
+      ...mock.store.siteChoiceAcks,
+      "0": changedAcks,
     };
     const host = new URL(details.url).hostname;
     const index = mock.cookies.findIndex(
@@ -1338,7 +1373,8 @@ test("sweep re-decides each cookie with the renewed state", async () => {
   };
   const res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "unknown",
   });
   assert.equal(removals, 1);
@@ -1347,14 +1383,14 @@ test("sweep re-decides each cookie with the renewed state", async () => {
 });
 
 test("sweep answers state and cookie read errors with counts and error true", async () => {
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   mock.cookies = [
     cookie("_ga", ".example.com"),
     cookie("_gid", ".example.com"),
   ];
-  const msg = { type: "sweep", domain: "example.com", category: "analytics" };
+  const msg = { type: "sweep", storeId: "0", host: "example.com", category: "analytics" };
 
   mock.getImpl = () => Promise.reject(new Error("state failed"));
   let res = await sendMessage(msg);
@@ -1381,11 +1417,11 @@ test("sweep answers state and cookie read errors with counts and error true", as
 });
 
 test("sweep accepts only the literal popup URL before ? or #", async () => {
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   mock.cookies = [cookie("_ga", ".example.com")];
-  const msg = { type: "sweep", domain: "example.com", category: "analytics" };
+  const msg = { type: "sweep", storeId: "0", host: "example.com", category: "analytics" };
   const badUrls = [
     `chrome-extension://${mock.runtimeId}/other/../src/popup.html`,
     `chrome-extension://user@${mock.runtimeId}/src/popup.html`,
@@ -1415,14 +1451,14 @@ test("site and global Allow keep every source, not only one", async () => {
     for (const [name, domain, site, source, category] of fixtures) {
       reset();
       if (scope === "site") {
-        await setSitePolicy(site, category, "allow");
+        await setSitePolicy(place(site), category, "allow");
       } else {
         await setGlobalPolicy(category, "allow");
       }
       const info = classify(cookie(name, domain));
       assert.equal(info.source, source, `${scope}/${name}`);
       const state = await getState();
-      const result = storage.decide(state, site, info);
+      const result = storage.decide(state, keyPlace(keyFor(site)), info);
       assert.equal(result.action, "keep", `${scope}/${source}`);
       assert.equal(result.origin, scope, `${scope}/${source}`);
     }
@@ -1436,34 +1472,36 @@ test("acknowledgements apply only to their scope, site and category", async () =
   // A site acknowledgement does not cover a global choice.
   reset();
   mock.store.policy = { social: "refuse" };
-  mock.store.siteAcks = { "example.com": { social: true } };
+  mock.store.siteChoiceAcks = siteChoiceStore("example.com", { social: true });
   let state = await getState();
-  assert.equal(storage.decide(state, "example.com", guest).action, "keep");
+  assert.equal(storage.decide(state, keyPlace(keyFor("example.com")), guest).action, "keep");
 
   // A site acknowledgement does not cover another site or category.
   reset();
-  mock.store.sites = {
-    "a.com": { social: "refuse", advertising: "refuse" },
-    "b.com": { social: "refuse" },
+  mock.store.siteChoices = {
+    "0": {
+      ".a.com": { social: "refuse", advertising: "refuse" },
+      ".b.com": { social: "refuse" },
+    },
   };
-  mock.store.siteAcks = { "a.com": { social: true } };
+  mock.store.siteChoiceAcks = { "0": { ".a.com": { social: true } } };
   state = await getState();
-  assert.equal(storage.decide(state, "b.com", classify(cookie("guest_id", ".b.com"))).action, "keep");
-  assert.equal(storage.decide(state, "a.com", criteo).action, "keep");
+  assert.equal(storage.decide(state, keyPlace(keyFor("b.com")), classify(cookie("guest_id", ".b.com"))).action, "keep");
+  assert.equal(storage.decide(state, keyPlace(keyFor("a.com")), criteo).action, "keep");
 
   // A global acknowledgement does not cover another category.
   reset();
   mock.store.policy = { social: "refuse", advertising: "refuse" };
   mock.store.policyAcks = { social: true };
   state = await getState();
-  assert.equal(storage.decide(state, "example.com", criteo).action, "keep");
+  assert.equal(storage.decide(state, keyPlace(keyFor("example.com")), criteo).action, "keep");
 
   // A default never uses either acknowledgement.
   reset();
   mock.store.policyAcks = { social: true };
-  mock.store.siteAcks = { "example.com": { social: true } };
+  mock.store.siteChoiceAcks = siteChoiceStore("example.com", { social: true });
   state = await getState();
-  const defaultGuess = storage.decide(state, "example.com", guest);
+  const defaultGuess = storage.decide(state, keyPlace(keyFor("example.com")), guest);
   assert.equal(defaultGuess.action, "keep");
   assert.equal(defaultGuess.origin, "default");
 
@@ -1472,15 +1510,15 @@ test("acknowledgements apply only to their scope, site and category", async () =
     for (const scope of ["site", "global"]) {
       reset();
       if (scope === "site") {
-        mock.store.sites = { "example.com": { social: "refuse" } };
-        mock.store.siteAcks = { "example.com": { social: value } };
+        mock.store.siteChoices = siteChoiceStore("example.com", { social: "refuse" });
+        mock.store.siteChoiceAcks = siteChoiceStore("example.com", { social: value });
       } else {
         mock.store.policy = { social: "refuse" };
         mock.store.policyAcks = { social: value };
       }
       state = await getState();
       assert.equal(
-        storage.decide(state, "example.com", guest).action,
+        storage.decide(state, keyPlace(keyFor("example.com")), guest).action,
         "keep",
         `${scope}/${JSON.stringify(value)}`
       );
@@ -1489,28 +1527,28 @@ test("acknowledgements apply only to their scope, site and category", async () =
 });
 
 test("Allow and reset clear only their own acknowledgement", async () => {
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
-  await setSitePolicy("example.com", "social", "refuse", {
+  await setSitePolicy(place("example.com"), "social", "refuse", {
     acknowledge: true,
   });
-  await setSitePolicy("other.com", "analytics", "refuse", {
+  await setSitePolicy(place("other.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   await setGlobalPolicy("analytics", "refuse", { acknowledge: true });
   await setGlobalPolicy("social", "refuse", { acknowledge: true });
 
-  await setSitePolicy("example.com", "analytics", "allow");
+  await setSitePolicy(place("example.com"), "analytics", "allow");
   let state = await getState();
-  assert.equal(state.siteAcks["example.com"].analytics, undefined);
-  assert.equal(state.siteAcks["example.com"].social, true);
-  assert.equal(state.siteAcks["other.com"].analytics, true);
+  assert.equal(state.siteChoiceAcks?.["0"]?.["example.com"].analytics, undefined);
+  assert.equal(state.siteChoiceAcks?.["0"]?.["example.com"].social, true);
+  assert.equal(state.siteChoiceAcks?.["0"]?.["other.com"].analytics, true);
   assert.equal(state.policyAcks.analytics, true);
   assert.equal(state.policyAcks.social, true);
-  let res = await setSitePolicy("example.com", "analytics", "refuse");
+  let res = await setSitePolicy(place("example.com"), "analytics", "refuse");
   assert.equal(res.needsWarning, true);
-  res = await setSitePolicy("example.com", "social", "refuse");
+  res = await setSitePolicy(place("example.com"), "social", "refuse");
   assert.equal(res.ok, true);
   assert.notEqual(res.needsWarning, true);
 
@@ -1518,27 +1556,27 @@ test("Allow and reset clear only their own acknowledgement", async () => {
   state = await getState();
   assert.equal(state.policyAcks.analytics, undefined);
   assert.equal(state.policyAcks.social, true);
-  assert.equal(state.siteAcks["other.com"].analytics, true);
+  assert.equal(state.siteChoiceAcks?.["0"]?.["other.com"].analytics, true);
   res = await setGlobalPolicy("analytics", "refuse");
   assert.equal(res.needsWarning, true);
   res = await setGlobalPolicy("social", "refuse");
   assert.equal(res.ok, true);
   assert.notEqual(res.needsWarning, true);
 
-  await clearSitePolicy("example.com");
+  await clearSitePolicy(place("example.com"));
   state = await getState();
-  assert.equal(state.siteAcks["example.com"], undefined);
-  assert.equal(state.sites["example.com"], undefined);
-  assert.equal(state.siteAcks["other.com"].analytics, true);
-  assert.equal(state.sites["other.com"].analytics, "refuse");
+  assert.equal(state.siteChoiceAcks?.["0"]?.["example.com"], undefined);
+  assert.equal(state.siteChoices?.["0"]?.["example.com"], undefined);
+  assert.equal(state.siteChoiceAcks?.["0"]?.["other.com"].analytics, true);
+  assert.equal(state.siteChoices?.["0"]?.["other.com"].analytics, "refuse");
   assert.equal(state.policyAcks.social, true);
 });
 
 test("a missing source or invalid saved decision keeps the cookie", async () => {
-  mock.store.sites = { "example.com": { analytics: "maybe" } };
+  mock.store.siteChoices = siteChoiceStore("example.com", { analytics: "maybe" });
   let state = await getState();
   const info = classify(cookie("_ga", ".example.com"));
-  let result = storage.decide(state, "example.com", info);
+  let result = storage.decide(state, keyPlace(keyFor("example.com")), info);
   assert.equal(result.action, "keep");
   assert.equal(result.reason, "unknown-decision");
 
@@ -1550,19 +1588,19 @@ test("a missing source or invalid saved decision keeps the cookie", async () => 
   reset();
   mock.store.policy = { analytics: "delete" };
   state = await getState();
-  result = storage.decide(state, "example.com", info);
+  result = storage.decide(state, keyPlace(keyFor("example.com")), info);
   assert.equal(result.action, "keep");
 
   reset();
-  mock.store.sites = { "example.com": { analytics: "refuse" } };
-  mock.store.siteAcks = { "example.com": { analytics: true } };
+  mock.store.siteChoices = siteChoiceStore("example.com", { analytics: "refuse" });
+  mock.store.siteChoiceAcks = siteChoiceStore("example.com", { analytics: true });
   state = await getState();
   for (const bad of [
     { category: "analytics" },
     { category: "analytics", source: undefined },
     { category: "analytics", source: "bogus" },
   ]) {
-    result = storage.decide(state, "example.com", bad);
+    result = storage.decide(state, keyPlace(keyFor("example.com")), bad);
     assert.equal(result.action, "keep", JSON.stringify(bad));
   }
 });
@@ -1576,7 +1614,7 @@ test("worker events keep allowed trackers, domain guesses, Necessary guesses and
   assert.deepEqual(mock.removed, []);
 
   reset();
-  await setSitePolicy("facebook.com", "advertising", "refuse", {
+  await setSitePolicy(place("facebook.com"), "advertising", "refuse", {
     acknowledge: true,
   });
   const domainGuess = cookie("fr", ".facebook.com");
@@ -1597,13 +1635,21 @@ test("worker events keep allowed trackers, domain guesses, Necessary guesses and
   const ackAll = Object.fromEntries(categories.map((c) => [c, true]));
   mock.store.policy = { ...refuseAll };
   mock.store.policyAcks = { ...ackAll };
-  mock.store.sites = {
-    "example.com": { ...refuseAll },
-    "linkedin.com": { ...refuseAll },
+  mock.store.siteChoices = {
+    "0": {
+      "example.com": { ...refuseAll },
+      ".example.com": { ...refuseAll },
+      "linkedin.com": { ...refuseAll },
+      ".linkedin.com": { ...refuseAll },
+    },
   };
-  mock.store.siteAcks = {
-    "example.com": { ...ackAll },
-    "linkedin.com": { ...ackAll },
+  mock.store.siteChoiceAcks = {
+    "0": {
+      "example.com": { ...ackAll },
+      ".example.com": { ...ackAll },
+      "linkedin.com": { ...ackAll },
+      ".linkedin.com": { ...ackAll },
+    },
   };
   for (const [name, domain] of [
     ["link_session", ".example.com"],
@@ -1618,13 +1664,14 @@ test("worker events keep allowed trackers, domain guesses, Necessary guesses and
 });
 
 test("sweep keeps domain guesses and removes vendor and unknown cookies", async () => {
-  await setSitePolicy("facebook.com", "advertising", "refuse", {
+  await setSitePolicy(place("facebook.com"), "advertising", "refuse", {
     acknowledge: true,
   });
   mock.cookies = [cookie("fr", ".facebook.com")];
   let res = await sendMessage({
     type: "sweep",
-    domain: "facebook.com",
+    storeId: "0",
+    host: "facebook.com",
     category: "advertising",
   });
   assert.deepEqual(res, { removed: 0, kept: 1, failed: 0 });
@@ -1641,7 +1688,8 @@ test("sweep keeps domain guesses and removes vendor and unknown cookies", async 
   ];
   res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "advertising",
   });
   assert.deepEqual(res, { removed: 2, kept: 0, failed: 0 });
@@ -1650,7 +1698,8 @@ test("sweep keeps domain guesses and removes vendor and unknown cookies", async 
   mock.cookies = [cookie("madeUpName", ".example.com")];
   res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "unknown",
   });
   assert.deepEqual(res, { removed: 1, kept: 0, failed: 0 });
@@ -1658,11 +1707,12 @@ test("sweep keeps domain guesses and removes vendor and unknown cookies", async 
 });
 
 test("sweep ignores forged message fields, other message types and other extension pages", async () => {
-  await setSitePolicy("example.com", "analytics", "allow");
+  await setSitePolicy(place("example.com"), "analytics", "allow");
   mock.cookies = [cookie("_ga", ".example.com")];
   let res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "analytics",
     choice: "refuse",
     decision: "refuse",
@@ -1673,7 +1723,7 @@ test("sweep ignores forged message fields, other message types and other extensi
   assert.deepEqual(mock.removed, []);
 
   reset();
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   mock.cookies = [
@@ -1682,7 +1732,8 @@ test("sweep ignores forged message fields, other message types and other extensi
   ];
   res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "analytics",
     categoryOverride: "advertising",
     classification: { category: "advertising", source: "vendor" },
@@ -1691,13 +1742,14 @@ test("sweep ignores forged message fields, other message types and other extensi
   assert.deepEqual(mock.removed, ["_ga"]);
 
   reset();
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   mock.cookies = [cookie("_ga", ".example.com")];
   const otherRes = await sendMessage({
     type: "other",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "analytics",
   });
   assert.equal(otherRes, undefined);
@@ -1705,7 +1757,7 @@ test("sweep ignores forged message fields, other message types and other extensi
   assert.equal(mock.cookies.length, 1);
 
   res = await sendMessage(
-    { type: "sweep", domain: "example.com", category: "analytics" },
+    { type: "sweep", storeId: "0", host: "example.com", category: "analytics" },
     {
       id: mock.runtimeId,
       url: `chrome-extension://${mock.runtimeId}/src/other.html`,
@@ -1717,7 +1769,7 @@ test("sweep ignores forged message fields, other message types and other extensi
 });
 
 test("worker events and sweeps never read cookie values", async () => {
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   let reads = 0;
@@ -1741,7 +1793,8 @@ test("worker events and sweeps never read cookie values", async () => {
   mock.cookies = [sweepCookie];
   const res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "analytics",
   });
   assert.equal(res.removed, 1);
@@ -1766,14 +1819,14 @@ test("link_session and __Host-segment_session always stay", async () => {
     const ackAll = Object.fromEntries(categories.map((c) => [c, true]));
     mock.store.policy = { ...refuseAll };
     mock.store.policyAcks = { ...ackAll };
-    mock.store.sites = { "example.com": { ...refuseAll } };
-    mock.store.siteAcks = { "example.com": { ...ackAll } };
+    mock.store.siteChoices = siteChoiceStore("example.com", { ...refuseAll });
+    mock.store.siteChoiceAcks = siteChoiceStore("example.com", { ...ackAll });
     const c = cookie(name, ".example.com");
     mock.cookies = [c];
     await fireChanged(c);
     assert.deepEqual(mock.removed, [], name);
     const state = await getState();
-    const decision = storage.decide(state, "example.com", info);
+    const decision = storage.decide(state, keyPlace(keyFor("example.com")), info);
     assert.equal(decision.action, "keep", name);
     assert.equal(decision.reason, "necessary", name);
   }
@@ -1782,9 +1835,11 @@ test("link_session and __Host-segment_session always stay", async () => {
 // ── Step 3b review round 3: point 4 ─────────────────────────────────────────
 test("worker events under the default choice ignore leftover flags for domain guesses and unknown cookies", async () => {
   mock.store.policyAcks = { advertising: true, unknown: true };
-  mock.store.siteAcks = {
-    "facebook.com": { advertising: true },
-    "example.com": { unknown: true },
+  mock.store.siteChoiceAcks = {
+    "0": {
+      ".facebook.com": { advertising: true },
+      ".example.com": { unknown: true },
+    },
   };
   const domainGuess = cookie("fr", ".facebook.com");
   const unknownCookie = cookie("madeUpName", ".example.com");
@@ -1810,8 +1865,8 @@ test("worker event keeps a Necessary cookie known only by its github.com domain"
   const ackAll = Object.fromEntries(categories.map((c) => [c, true]));
   mock.store.policy = { ...refuseAll };
   mock.store.policyAcks = { ...ackAll };
-  mock.store.sites = { "github.com": { ...refuseAll } };
-  mock.store.siteAcks = { "github.com": { ...ackAll } };
+  mock.store.siteChoices = siteChoiceStore("github.com", { ...refuseAll });
+  mock.store.siteChoiceAcks = siteChoiceStore("github.com", { ...ackAll });
   const c = cookie("madeUpGithub", ".github.com");
   const info = classify(c);
   assert.equal(info.category, "necessary");
@@ -1824,14 +1879,15 @@ test("worker event keeps a Necessary cookie known only by its github.com domain"
 });
 
 test("sweep ignores forged info claiming sessionid is Analytics", async () => {
-  await setSitePolicy("example.com", "analytics", "refuse", {
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
     acknowledge: true,
   });
   const session = cookie("sessionid", ".example.com");
   mock.cookies = [session];
   const res = await sendMessage({
     type: "sweep",
-    domain: "example.com",
+    storeId: "0",
+    host: "example.com",
     category: "analytics",
     info: { name: "sessionid", category: "analytics", source: "exact" },
     classification: { category: "analytics", source: "exact" },
@@ -1843,17 +1899,17 @@ test("sweep ignores forged info claiming sessionid is Analytics", async () => {
 });
 
 test("old Refuse still warns when the acknowledgement belongs to another site or category", async () => {
-  mock.store.sites = { "example.com": { analytics: "refuse" } };
-  mock.store.siteAcks = { "other.com": { analytics: true } };
-  let res = await setSitePolicy("example.com", "analytics", "refuse");
+  mock.store.siteChoices = siteChoiceStore("example.com", { analytics: "refuse" });
+  mock.store.siteChoiceAcks = siteChoiceStore("other.com", { analytics: true });
+  let res = await setSitePolicy(place("example.com"), "analytics", "refuse");
   assert.equal(res.ok, false);
   assert.equal(res.needsWarning, true);
   assert.equal(mock.setCalls.length, 0);
 
   reset();
-  mock.store.sites = { "example.com": { analytics: "refuse" } };
-  mock.store.siteAcks = { "example.com": { social: true } };
-  res = await setSitePolicy("example.com", "analytics", "refuse");
+  mock.store.siteChoices = siteChoiceStore("example.com", { analytics: "refuse" });
+  mock.store.siteChoiceAcks = siteChoiceStore("example.com", { social: true });
+  res = await setSitePolicy(place("example.com"), "analytics", "refuse");
   assert.equal(res.ok, false);
   assert.equal(res.needsWarning, true);
   assert.equal(mock.setCalls.length, 0);
@@ -1868,7 +1924,7 @@ test("old Refuse still warns when the acknowledgement belongs to another site or
 
   reset();
   mock.store.policy = { analytics: "refuse" };
-  mock.store.siteAcks = { "example.com": { analytics: true } };
+  mock.store.siteChoiceAcks = siteChoiceStore("example.com", { analytics: true });
   res = await setGlobalPolicy("analytics", "refuse");
   assert.equal(res.ok, false);
   assert.equal(res.needsWarning, true);
@@ -1878,7 +1934,7 @@ test("old Refuse still warns when the acknowledgement belongs to another site or
 test('Refuse with acknowledge "true" or 1 still warns in both setters', async () => {
   for (const value of ["true", 1]) {
     reset();
-    let res = await setSitePolicy("example.com", "analytics", "refuse", {
+    let res = await setSitePolicy(place("example.com"), "analytics", "refuse", {
       acknowledge: value,
     });
     assert.equal(res.ok, false, `site ${JSON.stringify(value)}`);
@@ -2097,8 +2153,8 @@ test("step 3c worker keeps login names and _pinterest_sess by default and after 
     reset();
     mock.store.policy = { ...refuseAll };
     mock.store.policyAcks = { ...ackAll };
-    mock.store.sites = { "example.com": { ...refuseAll } };
-    mock.store.siteAcks = { "example.com": { ...ackAll } };
+    mock.store.siteChoices = siteChoiceStore("example.com", { ...refuseAll });
+    mock.store.siteChoiceAcks = siteChoiceStore("example.com", { ...ackAll });
     const c = cookie(name, ".example.com");
     mock.cookies = [c];
     await fireChanged(c);
@@ -2134,7 +2190,7 @@ test("step 3c worker keeps excluded names and _pinterest_sess by default", async
 
 test("step 3c known tracker stays deleted by default with an old acknowledgement and no saved choice", async () => {
   mock.store.policyAcks = { advertising: true };
-  mock.store.siteAcks = { "example.com": { advertising: true } };
+  mock.store.siteChoiceAcks = siteChoiceStore("example.com", { advertising: true });
   const c = cookie("_gcl_aw", ".example.com");
   mock.cookies = [c];
   await fireChanged(c);
@@ -2589,8 +2645,8 @@ test("step 3d worker keeps every part A and B name by default and after a confir
     reset();
     mock.store.policy = { ...refuseAll };
     mock.store.policyAcks = { ...ackAll };
-    mock.store.sites = { "example.com": { ...refuseAll } };
-    mock.store.siteAcks = { "example.com": { ...ackAll } };
+    mock.store.siteChoices = siteChoiceStore("example.com", { ...refuseAll });
+    mock.store.siteChoiceAcks = siteChoiceStore("example.com", { ...ackAll });
     const c = cookie(name, ".example.com");
     mock.cookies = [c];
     await fireChanged(c);
@@ -2713,5 +2769,1121 @@ test("step 3d known trackers in the existing tests keep their category", () => {
   for (const [name, domain, category] of trackers) {
     const info = classify(cookie(name, domain));
     assert.equal(info.category, category, `${name}@${domain}`);
+  }
+});
+
+// ── Step 4a1: site keys, cookie keys and covers ─────────────────────────────
+test("step 4a1 siteKeys follows the key table and rejects unusable hosts", () => {
+  const table = [
+    ["www.example.com", ["www.example.com", ".www.example.com", ".example.com"]],
+    ["example.com", ["example.com", ".example.com"]],
+    [
+      "a.b.example.com",
+      ["a.b.example.com", ".a.b.example.com", ".b.example.com", ".example.com"],
+    ],
+    ["me.github.io", ["me.github.io", ".me.github.io", ".github.io"]],
+    ["example.com.", ["example.com.", ".example.com."]],
+    [
+      "xn--bcher-kva.example",
+      ["xn--bcher-kva.example", ".xn--bcher-kva.example"],
+    ],
+    ["localhost", ["localhost"]],
+    ["127.0.0.1", ["127.0.0.1"]],
+    ["[::1]", ["[::1]"]],
+  ];
+  for (const [host, keys] of table) {
+    assert.deepEqual(storage.siteKeys(host), keys, host);
+  }
+  for (const bad of [
+    "",
+    "EXAMPLE.com",
+    "a..example.com",
+    "example.com:80",
+    "127.0.0.1.",
+    null,
+    undefined,
+    42,
+  ]) {
+    assert.deepEqual(storage.siteKeys(bad), [], JSON.stringify(bad));
+  }
+});
+
+test("step 4a1 cookieKey handles host-only, shared, missing hostOnly and unusable domains", () => {
+  assert.equal(storage.cookieKey(baseCookie("a", "example.com", { hostOnly: true })), "example.com");
+  assert.equal(storage.cookieKey(baseCookie("a", ".example.com", { hostOnly: false })), ".example.com");
+  assert.equal(storage.cookieKey(baseCookie("a", "example.com", { hostOnly: false })), ".example.com");
+  assert.equal(storage.cookieKey(baseCookie("a", ".example.com")), ".example.com");
+  assert.equal(storage.cookieKey(baseCookie("a", "example.com")), "example.com");
+  assert.equal(
+    storage.cookieKey(baseCookie("a", ".example.com.", { hostOnly: false })),
+    ".example.com."
+  );
+  assert.equal(storage.cookieKey(baseCookie("a", "", { hostOnly: true })), null);
+  assert.equal(storage.cookieKey(baseCookie("a", "EXAMPLE.com", { hostOnly: true })), null);
+  assert.equal(storage.cookieKey(baseCookie("a", "a..example.com", { hostOnly: true })), null);
+  assert.equal(storage.cookieKey(baseCookie("a", ".127.0.0.1", { hostOnly: false })), null);
+  assert.equal(storage.cookieKey(baseCookie("a", "127.0.0.1", { hostOnly: true })), "127.0.0.1");
+  assert.equal(storage.cookieKey(baseCookie("a", ".localhost", { hostOnly: false })), null);
+  assert.equal(storage.cookieKey({}) , null);
+});
+
+test("step 4a1 covers matches the key rule and agrees with siteKeys for every case", () => {
+  const cookieOf = (domain, hostOnly) =>
+    baseCookie("c", domain, hostOnly === undefined ? {} : { hostOnly });
+  const cases = [
+    ["www.example.com", cookieOf("www.example.com", true), true],
+    ["www.example.com", cookieOf(".www.example.com", false), true],
+    ["www.example.com", cookieOf(".example.com", false), true],
+    ["www.example.com", cookieOf("example.com", true), false],
+    ["www.example.com", cookieOf(".notexample.com", false), false],
+    ["www.example.com", cookieOf(".shop.example.com", false), false],
+    ["www.example.com", cookieOf(".example.com", true), false],
+    ["example.com", cookieOf("example.com", true), true],
+    ["example.com", cookieOf(".example.com", false), true],
+    ["example.com", cookieOf(".www.example.com", false), false],
+    ["a.b.example.com", cookieOf(".b.example.com", false), true],
+    ["a.b.example.com", cookieOf(".a.b.example.com", false), true],
+    ["a.b.example.com", cookieOf(".b.example.com", true), false],
+    ["me.github.io", cookieOf(".github.io", false), true],
+    ["me.github.io", cookieOf(".other.github.io", false), false],
+    ["example.com.", cookieOf(".example.com.", false), true],
+    ["example.com.", cookieOf(".example.com", false), false],
+    ["xn--bcher-kva.example", cookieOf(".xn--bcher-kva.example", false), true],
+    ["127.0.0.1", cookieOf("127.0.0.1", true), true],
+    ["127.0.0.1", cookieOf(".127.0.0.1", false), false],
+    ["[::1]", cookieOf("[::1]", true), true],
+    ["[::1]", cookieOf(".[::1]", false), false],
+    ["localhost", cookieOf("localhost", true), true],
+    ["localhost", cookieOf(".localhost", false), false],
+    ["example.com", cookieOf(".notexample.com", false), false],
+    ["example.com", cookieOf("example.com", true), true],
+  ];
+  for (const [host, c, expected] of cases) {
+    const label = `${host} vs ${c.domain}/${c.hostOnly}`;
+    assert.equal(storage.covers(host, c), expected, label);
+    assert.equal(
+      storage.covers(host, c),
+      storage.siteKeys(host).includes(storage.cookieKey(c)),
+      `${label} agrees with siteKeys`
+    );
+  }
+});
+
+// ── Step 4a1: per-key choices, stores, sweeps and worker events ──────────────
+test("step 4a1 Refuse on www and Allow on shop keep separate keys", async () => {
+  reset();
+  await setSitePolicy(place("www.example.com"), "analytics", "refuse", {
+    acknowledge: true,
+  });
+  await setSitePolicy(place("shop.example.com"), "analytics", "allow");
+  const state = await getState();
+  assert.equal(
+    storage.choiceFor(state, keyPlace(keyFor(".example.com")), "analytics").decision,
+    "allow"
+  );
+  assert.equal(
+    storage.choiceFor(state, keyPlace(keyFor(".www.example.com")), "analytics").decision,
+    "refuse"
+  );
+  assert.equal(
+    storage.choiceFor(state, keyPlace(keyFor("www.example.com")), "analytics").decision,
+    "refuse"
+  );
+  const parent = classify(cookie("_ga", ".example.com"));
+  const hostOnly = classify(cookie("_ga", "www.example.com"));
+  assert.equal(
+    storage.decide(state, keyPlace(keyFor(".example.com")), parent).action,
+    "keep"
+  );
+  assert.equal(
+    storage.decide(state, keyPlace(keyFor("www.example.com")), hostOnly).action,
+    "delete"
+  );
+  assert.equal(
+    storage.decide(state, keyPlace(keyFor(".www.example.com")), hostOnly).action,
+    "delete"
+  );
+});
+
+test("step 4a1 two hosts saving at once keep unrelated choices", async () => {
+  reset();
+  await Promise.all([
+    setSitePolicy(place("www.example.com"), "analytics", "allow"),
+    setSitePolicy(place("other.test"), "analytics", "refuse", {
+      acknowledge: true,
+    }),
+  ]);
+  const state = await getState();
+  assert.equal(
+    storage.choiceFor(state, keyPlace(keyFor("www.example.com")), "analytics").decision,
+    "allow"
+  );
+  assert.equal(
+    storage.choiceFor(state, keyPlace(keyFor(".example.com")), "analytics").decision,
+    "allow"
+  );
+  assert.equal(
+    storage.choiceFor(state, keyPlace(keyFor("other.test")), "analytics").decision,
+    "refuse"
+  );
+  assert.equal(
+    storage.choiceFor(state, keyPlace(keyFor(".other.test")), "analytics").decision,
+    "refuse"
+  );
+});
+
+test("step 4a1 the same host in two stores stays separate for choices, acks, events and sweeps", async () => {
+  reset();
+  await setSitePolicy({ storeId: "0", host: "example.com" }, "analytics", "refuse", {
+    acknowledge: true,
+  });
+  await setSitePolicy({ storeId: "1", host: "example.com" }, "analytics", "allow");
+  let state = await getState();
+  assert.equal(
+    storage.choiceFor(state, keyPlace(keyFor("example.com"), "0"), "analytics").decision,
+    "refuse"
+  );
+  assert.equal(
+    storage.choiceFor(state, keyPlace(keyFor("example.com"), "1"), "analytics").decision,
+    "allow"
+  );
+  assert.equal(state.siteChoiceAcks["0"][".example.com"].analytics, true);
+  assert.equal(state.siteChoiceAcks["1"], undefined);
+
+  const event0 = cookie("_ga", ".example.com", { storeId: "0" });
+  const event1 = cookie("_ga", ".example.com", { storeId: "1" });
+  mock.cookies = [event0, event1];
+  await fireChanged(event1);
+  assert.deepEqual(mock.removed, []);
+  await fireChanged(event0);
+  assert.deepEqual(mock.removed, ["_ga"]);
+
+  reset();
+  await setSitePolicy({ storeId: "0", host: "example.com" }, "analytics", "refuse", {
+    acknowledge: true,
+  });
+  await setSitePolicy({ storeId: "1", host: "example.com" }, "analytics", "allow");
+  mock.cookies = [
+    cookie("_ga", ".example.com", { storeId: "0" }),
+    cookie("_ga", ".example.com", { storeId: "1" }),
+  ];
+  mock.getAllImpl = () => mock.cookies.slice();
+  const res = await sendMessage({
+    type: "sweep",
+    storeId: "0",
+    host: "example.com",
+    category: "analytics",
+  });
+  assert.deepEqual(res, { removed: 1, kept: 0, failed: 0 });
+  assert.equal(mock.cookies.length, 1);
+  assert.equal(mock.cookies[0].storeId, "1");
+});
+
+test("step 4a1 acknowledgement on only some keys still warns", async () => {
+  reset();
+  mock.store.siteChoices = siteChoiceStore("www.example.com", {
+    analytics: "refuse",
+  });
+  mock.store.siteChoiceAcks = {
+    "0": {
+      "www.example.com": { analytics: true },
+      ".www.example.com": { analytics: true },
+    },
+  };
+  let res = await setSitePolicy(place("www.example.com"), "analytics", "refuse");
+  assert.equal(res.ok, false);
+  assert.equal(res.needsWarning, true);
+  assert.equal(mock.setCalls.length, 0);
+
+  mock.store.siteChoiceAcks["0"][".example.com"] = { analytics: true };
+  res = await setSitePolicy(place("www.example.com"), "analytics", "refuse");
+  assert.equal(res.ok, true);
+  assert.notEqual(res.needsWarning, true);
+
+  reset();
+  res = await setSitePolicy(place("www.example.com"), "unknown", "refuse", {
+    acknowledge: true,
+  });
+  assert.equal(res.ok, true);
+  const state = await getState();
+  for (const key of storage.siteKeys("www.example.com")) {
+    assert.equal(
+      storage.choiceFor(state, keyPlace(key), "unknown").decision,
+      "refuse",
+      key
+    );
+    assert.equal(state.siteChoiceAcks["0"][key].unknown, true, key);
+  }
+});
+
+test("step 4a1 old sites and siteAcks have no effect", async () => {
+  reset();
+  mock.store.sites = { "example.com": { analytics: "allow" } };
+  mock.store.siteAcks = { "example.com": { analytics: true } };
+  const state = await getState();
+  assert.deepEqual(state.siteChoices, {});
+  assert.deepEqual(state.siteChoiceAcks, {});
+  const choice = storage.choiceFor(state, keyPlace(keyFor(".example.com")), "analytics");
+  assert.equal(choice.origin, "default");
+  assert.equal(choice.decision, "refuse");
+  const unknown = storage.decide(state, keyPlace(keyFor(".example.com")), {
+    category: "analytics",
+    source: "unknown",
+  });
+  assert.equal(unknown.action, "keep");
+  assert.equal(unknown.reason, "unidentified");
+});
+
+test("step 4a1 hosts constructor and __proto__ are safe", async () => {
+  for (const name of ["constructor", "__proto__"]) {
+    reset();
+    const res = await setSitePolicy(place(name), "analytics", "allow");
+    assert.equal(res.ok, true, name);
+    let state = await getState();
+    assert.equal(
+      decisionFor(state, keyPlace(keyFor(name)), "analytics"),
+      "allow",
+      name
+    );
+    assert.equal(
+      decisionFor(state, keyPlace(keyFor(name)), "toString"),
+      undefined,
+      `${name}: no inherited category`
+    );
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(mock.store.siteChoices["0"], name),
+      true,
+      `${name}: own site key`
+    );
+    await clearSitePolicy(place(name));
+    state = await getState();
+    assert.equal(
+      decisionFor(state, keyPlace(keyFor(name)), "analytics"),
+      "refuse",
+      name
+    );
+  }
+});
+
+test("step 4a1 decide and choiceFor with a null key keep unknown-site", async () => {
+  reset();
+  await setSitePolicy(place("example.com"), "analytics", "allow");
+  const state = await getState();
+  const info = classify(cookie("_ga", ".example.com"));
+  const result = storage.decide(state, keyPlace(null), info);
+  assert.equal(result.action, "keep");
+  assert.equal(result.reason, "unknown-site");
+  assert.equal(storage.decide(state, null, info).reason, "unknown-site");
+  const choice = storage.choiceFor(state, keyPlace(null), "analytics");
+  assert.equal(choice.origin, "default");
+});
+
+test("step 4a1 an invalid place writes nothing and returns invalid-site", async () => {
+  reset();
+  const bads = [
+    null,
+    {},
+    { storeId: "", host: "example.com" },
+    { storeId: "0", host: "" },
+    { storeId: "0", host: "EXAMPLE.com" },
+    { storeId: "0", host: "a..example.com" },
+    { storeId: "0", host: "example.com:80" },
+  ];
+  for (const bad of bads) {
+    const res = await setSitePolicy(bad, "analytics", "allow");
+    assert.equal(res.ok, false, JSON.stringify(bad));
+    assert.equal(res.error, "invalid-site", JSON.stringify(bad));
+    const cleared = await clearSitePolicy(bad);
+    assert.equal(cleared.ok, false, JSON.stringify(bad));
+    assert.equal(cleared.error, "invalid-site", JSON.stringify(bad));
+  }
+  assert.equal(mock.setCalls.length, 0);
+});
+
+test("step 4a1 sweep answers zero and reads no cookies for allowed, default or invalid sites", async () => {
+  reset();
+  let reads = 0;
+  mock.getAllImpl = () => {
+    reads++;
+    return [];
+  };
+  await setSitePolicy(place("example.com"), "analytics", "allow");
+  let res = await sendMessage({
+    type: "sweep",
+    storeId: "0",
+    host: "example.com",
+    category: "analytics",
+  });
+  assert.deepEqual(res, { removed: 0, kept: 0, failed: 0 });
+  assert.equal(reads, 0);
+  assert.equal(mock.setCalls.length, 1);
+
+  reset();
+  reads = 0;
+  mock.getAllImpl = () => {
+    reads++;
+    return [];
+  };
+  res = await sendMessage({
+    type: "sweep",
+    storeId: "0",
+    host: "example.com",
+    category: "analytics",
+  });
+  assert.deepEqual(res, { removed: 0, kept: 0, failed: 0 });
+  assert.equal(reads, 0);
+
+  for (const msg of [
+    { type: "sweep", storeId: "", host: "example.com", category: "analytics" },
+    { type: "sweep", storeId: "0", host: "", category: "analytics" },
+    { type: "sweep", storeId: "0", host: "bad..host", category: "analytics" },
+  ]) {
+    res = await sendMessage(msg);
+    assert.deepEqual(res, { removed: 0, kept: 0, failed: 0 }, JSON.stringify(msg));
+    assert.equal(reads, 0, JSON.stringify(msg));
+  }
+});
+
+test("step 4a1 sweep leaves a sibling host-only cookie and ignores forged key lists", async () => {
+  reset();
+  await setSitePolicy(place("www.example.com"), "analytics", "refuse", {
+    acknowledge: true,
+  });
+  mock.cookies = [
+    cookie("_ga", ".www.example.com"),
+    cookie("_gid", "shop.example.com", { hostOnly: true }),
+    cookie("_ga", ".shop.example.com"),
+    cookie("_ga", ".example.com"),
+  ];
+  const res = await sendMessage({
+    type: "sweep",
+    storeId: "0",
+    host: "www.example.com",
+    category: "analytics",
+    keys: ["shop.example.com"],
+    key: "shop.example.com",
+  });
+  assert.deepEqual(res, { removed: 2, kept: 0, failed: 0 });
+  const left = mock.cookies.map((c) => `${c.name}@${c.domain}`).sort();
+  assert.deepEqual(left, ["_ga@.shop.example.com", "_gid@shop.example.com"]);
+});
+
+test("step 4a1 a default refusal never deletes anything in a sweep", async () => {
+  reset();
+  mock.store.siteChoices = {
+    "0": { "example.com": { analytics: "refuse" } },
+  };
+  mock.store.siteChoiceAcks = {
+    "0": { "example.com": { analytics: true } },
+  };
+  mock.cookies = [cookie("_ga", ".example.com")];
+  const res = await sendMessage({
+    type: "sweep",
+    storeId: "0",
+    host: "example.com",
+    category: "analytics",
+  });
+  assert.deepEqual(res, { removed: 0, kept: 1, failed: 0 });
+  assert.deepEqual(mock.removed, []);
+  assert.equal(mock.cookies.length, 1);
+});
+
+test("step 4a1 sweep stops when the host's own key is no longer refused", async () => {
+  reset();
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
+    acknowledge: true,
+  });
+  mock.cookies = [
+    cookie("_ga", ".example.com"),
+    cookie("_gid", ".example.com"),
+  ];
+  let removals = 0;
+  mock.removeImpl = async (details) => {
+    removals++;
+    mock.store.siteChoices = {
+      "0": {
+        ...mock.store.siteChoices["0"],
+        "example.com": { analytics: "allow" },
+      },
+    };
+    const host = new URL(details.url).hostname;
+    const index = mock.cookies.findIndex(
+      (c) => c.name === details.name && c.domain.replace(/^\./, "") === host
+    );
+    if (index !== -1) mock.cookies.splice(index, 1);
+    return { name: details.name, url: details.url, storeId: details.storeId };
+  };
+  const res = await sendMessage({
+    type: "sweep",
+    storeId: "0",
+    host: "example.com",
+    category: "analytics",
+  });
+  assert.equal(removals, 1);
+  assert.deepEqual(res, { removed: 1, kept: 0, failed: 0 });
+  assert.equal(mock.cookies.length, 1);
+});
+
+// ── Step 4a1 · Fix round 1: groups A and B ──────────────────────────────────
+test("step 4a1 round 1 group A final-dot keys and covers stay separate", async () => {
+  const table = [
+    [
+      "www.example.com.",
+      ["www.example.com.", ".www.example.com.", ".example.com."],
+    ],
+    [
+      "a.b.example.com.",
+      [
+        "a.b.example.com.",
+        ".a.b.example.com.",
+        ".b.example.com.",
+        ".example.com.",
+      ],
+    ],
+    ["example.com.", ["example.com.", ".example.com."]],
+    ["localhost.", ["localhost."]],
+  ];
+  for (const [host, keys] of table) {
+    assert.deepEqual(storage.siteKeys(host), keys, host);
+  }
+  for (const key of storage.siteKeys("www.example.com.")) {
+    assert.equal(key.endsWith("."), true, key);
+  }
+  const sharedDot = baseCookie("_clsk", ".example.com.", {
+    hostOnly: false,
+    storeId: "0",
+  });
+  const sharedNoDot = baseCookie("_clsk", ".example.com", {
+    hostOnly: false,
+    storeId: "0",
+  });
+  assert.equal(storage.covers("www.example.com.", sharedDot), true);
+  assert.equal(storage.covers("www.example.com.", sharedNoDot), false);
+  assert.equal(storage.covers("www.example.com", sharedDot), false);
+  assert.equal(storage.covers("www.example.com", sharedNoDot), true);
+
+  reset();
+  await setSitePolicy(
+    place("www.example.com."),
+    "analytics",
+    "allow"
+  );
+  const allowed = cookie("_clsk", ".example.com.", {
+    hostOnly: false,
+    storeId: "0",
+  });
+  mock.cookies = [allowed];
+  await fireChanged(allowed);
+  assert.deepEqual(mock.removed, []);
+  assert.equal(mock.cookies.length, 1);
+
+  reset();
+  await setSitePolicy(
+    place("www.example.com."),
+    "analytics",
+    "refuse",
+    { acknowledge: true }
+  );
+  mock.cookies = [
+    cookie("_clsk", ".example.com.", {
+      hostOnly: false,
+      storeId: "0",
+    }),
+  ];
+  const res = await sendMessage({
+    type: "sweep",
+    storeId: "0",
+    host: "www.example.com.",
+    category: "analytics",
+  });
+  assert.deepEqual(res, { removed: 1, kept: 0, failed: 0 });
+  assert.deepEqual(mock.removed, ["_clsk"]);
+  assert.equal(mock.cookies.length, 0);
+});
+
+test("step 4a1 round 1 group B arrays are never valid maps", async () => {
+  const validChoices = {
+    "0": {
+      "example.com": { unknown: "refuse" },
+      ".example.com": { unknown: "refuse" },
+    },
+  };
+  const validAcks = {
+    "0": {
+      "example.com": { unknown: true },
+      ".example.com": { unknown: true },
+    },
+  };
+  const arrayChoices = () => [
+    {
+      "example.com": { unknown: "refuse" },
+      ".example.com": { unknown: "refuse" },
+    },
+  ];
+  const arrayAcks = () => [
+    {
+      "example.com": { unknown: true },
+      ".example.com": { unknown: true },
+    },
+  ];
+  const variants = [
+    [
+      "acks array",
+      () => {
+        mock.store.siteChoices = validChoices;
+        mock.store.siteChoiceAcks = arrayAcks();
+      },
+    ],
+    [
+      "choices array",
+      () => {
+        mock.store.siteChoices = arrayChoices();
+        mock.store.siteChoiceAcks = validAcks;
+      },
+    ],
+    [
+      "both arrays",
+      () => {
+        mock.store.siteChoices = arrayChoices();
+        mock.store.siteChoiceAcks = arrayAcks();
+      },
+    ],
+  ];
+  for (const [label, setup] of variants) {
+    reset();
+    setup();
+    const state = await getState();
+    const choicesAreArray = label === "choices array" || label === "both arrays";
+    const acksAreArray = label === "acks array" || label === "both arrays";
+    assert.deepEqual(
+      state.siteChoices,
+      choicesAreArray ? {} : validChoices,
+      `${label}: choices read from non-arrays only`
+    );
+    assert.deepEqual(
+      state.siteChoiceAcks,
+      acksAreArray ? {} : validAcks,
+      `${label}: acks read from non-arrays only`
+    );
+
+    const eventCookie = cookie("madeUpName", ".example.com", {
+      hostOnly: false,
+      storeId: "0",
+    });
+    mock.cookies = [eventCookie];
+    await fireChanged(eventCookie);
+    assert.deepEqual(mock.removed, [], `${label}: event keeps unidentified`);
+    assert.equal(mock.cookies.length, 1, `${label}: event cookie stays`);
+
+    mock.cookies = [
+      cookie("madeUpName", ".example.com", {
+        hostOnly: false,
+        storeId: "0",
+      }),
+    ];
+    const res = await sendMessage({
+      type: "sweep",
+      storeId: "0",
+      host: "example.com",
+      category: "unknown",
+    });
+    assert.equal(res.removed, 0, `${label}: sweep removes none`);
+    assert.deepEqual(mock.removed, [], `${label}: sweep keeps unidentified`);
+    assert.equal(mock.cookies.length, 1, `${label}: sweep cookie stays`);
+
+    const beforeSets = mock.setCalls.length;
+    const refused = await setSitePolicy(place("example.com"), "unknown", "refuse");
+    assert.equal(refused.ok, false, `${label}: Refuse needs warning`);
+    assert.equal(refused.needsWarning, true, `${label}: Refuse asks warning`);
+    assert.equal(mock.setCalls.length, beforeSets, `${label}: no write`);
+  }
+});
+
+// ── Step 4a1 · Fix round 1: groups C to H ───────────────────────────────────
+test("step 4a1 round 1 group C covers respects dot boundaries and ignores path", () => {
+  const make = (domain, extra = {}) =>
+    baseCookie("c", domain, { hostOnly: false, ...extra });
+  assert.equal(storage.covers("example.com", make(".notexample.com")), false);
+  assert.equal(storage.covers("notexample.com", make(".example.com")), false);
+  assert.equal(
+    storage.covers("www.example.com", make(".example.com", { path: "/shop/cart" })),
+    true
+  );
+  assert.equal(
+    storage.covers(
+      "www.example.com",
+      baseCookie("_ga", "www.example.com", {
+        hostOnly: true,
+        path: "/shop/cart",
+      })
+    ),
+    true
+  );
+});
+
+test("step 4a1 round 1 group D two stores keep unrelated data and save at once", async () => {
+  const clone = (value) => JSON.parse(JSON.stringify(value));
+  const wwwKeys = storage.siteKeys("www.example.com");
+  const www = (storeId = "0") => ({ storeId, host: "www.example.com" });
+  const shop = (storeId = "0") => ({ storeId, host: "shop.example.com" });
+
+  for (const order of ["allow", "refuse", "clear"]) {
+    reset();
+    await setSitePolicy(www("0"), "analytics", "refuse", { acknowledge: true });
+    await setSitePolicy(www("0"), "unknown", "refuse", { acknowledge: true });
+    await setSitePolicy(www("1"), "analytics", "allow");
+    await setSitePolicy(www("1"), "advertising", "refuse", {
+      acknowledge: true,
+    });
+    await setSitePolicy(shop("0"), "analytics", "allow");
+    await setSitePolicy(shop("0"), "social", "refuse", { acknowledge: true });
+    await setSitePolicy(shop("1"), "unknown", "allow");
+
+    const beforeChoices = clone(mock.store.siteChoices);
+    const beforeAcks = clone(mock.store.siteChoiceAcks);
+    const expectedChoices = clone(beforeChoices);
+    const expectedAcks = clone(beforeAcks);
+
+    if (order === "allow") {
+      for (const key of wwwKeys) {
+        expectedChoices["0"][key].analytics = "allow";
+        delete expectedAcks["0"][key].analytics;
+      }
+      const res = await setSitePolicy(www("0"), "analytics", "allow");
+      assert.equal(res.ok, true);
+    } else if (order === "refuse") {
+      for (const key of wwwKeys) {
+        expectedChoices["0"][key].advertising = "refuse";
+        expectedAcks["0"][key].advertising = true;
+      }
+      const res = await setSitePolicy(www("0"), "advertising", "refuse", {
+        acknowledge: true,
+      });
+      assert.equal(res.ok, true);
+    } else {
+      for (const key of wwwKeys) {
+        delete expectedChoices["0"][key];
+        delete expectedAcks["0"][key];
+      }
+      const res = await clearSitePolicy(www("0"));
+      assert.equal(res.ok, true);
+    }
+
+    assert.deepEqual(mock.store.siteChoices, expectedChoices, `${order}: choices`);
+    assert.deepEqual(
+      mock.store.siteChoiceAcks,
+      expectedAcks,
+      `${order}: acks`
+    );
+  }
+
+  for (const sequence of ["www-then-shop", "shop-then-www"]) {
+    reset();
+    const ops = {
+      www: () => setSitePolicy(www("0"), "analytics", "allow"),
+      shop: () =>
+        setSitePolicy(shop("0"), "analytics", "refuse", {
+          acknowledge: true,
+        }),
+    };
+    if (sequence === "www-then-shop") {
+      await Promise.all([ops.www(), ops.shop()]);
+    } else {
+      await Promise.all([ops.shop(), ops.www()]);
+    }
+    const state = await getState();
+    const last = sequence === "www-then-shop" ? "refuse" : "allow";
+    for (const key of wwwKeys) {
+      const expected = key === ".example.com" ? last : "allow";
+      assert.equal(
+        decisionFor(state, keyPlace(key), "analytics"),
+        expected,
+        `${sequence}: www ${key}`
+      );
+    }
+    for (const key of storage.siteKeys("shop.example.com")) {
+      const expected = key === ".example.com" ? last : "refuse";
+      assert.equal(
+        decisionFor(state, keyPlace(key), "analytics"),
+        expected,
+        `${sequence}: shop ${key}`
+      );
+    }
+    assert.equal(
+      decisionFor(state, keyPlace(".example.com"), "analytics"),
+      last,
+      `${sequence}: shared key has last choice`
+    );
+    assert.equal(
+      state.siteChoiceAcks["0"][".example.com"]?.analytics,
+      sequence === "www-then-shop" ? true : undefined,
+      `${sequence}: shared ack matches last write`
+    );
+  }
+});
+
+test("step 4a1 round 1 group E partial and inherited acknowledgements warn and keep", async () => {
+  const keys = storage.siteKeys("www.example.com");
+  const categories = ["unknown", "social"];
+  const probes = [
+    { name: "madeUpName", category: "unknown" },
+    { name: "guest_id", category: "social" },
+  ];
+  const all = (fn) =>
+    Object.fromEntries(keys.map((key) => [key, fn(key)]));
+  const flags = () => ({ unknown: true, social: true });
+  const choices = (decide) =>
+    all((key) => ({ unknown: decide(key), social: decide(key) }));
+  const acks = (acked) => all((key) => (acked(key) ? flags() : {}));
+  const cookieOnKey = (name, key) =>
+    cookie(name, key, {
+      hostOnly: !key.startsWith("."),
+      storeId: "0",
+    });
+
+  async function expectWarnsAndKeeps(label, setup, probeKey) {
+    reset();
+    setup();
+    for (const category of categories) {
+      const refused = await setSitePolicy(
+        place("www.example.com"),
+        category,
+        "refuse"
+      );
+      assert.equal(refused.ok, false, `${label}: ${category} warns`);
+      assert.equal(refused.needsWarning, true, `${label}: ${category} needs warning`);
+    }
+    assert.equal(mock.setCalls.length, 0, `${label}: Refuse writes nothing`);
+    for (const { name, category } of probes) {
+      const eventCookie = cookieOnKey(name, probeKey);
+      mock.cookies = [eventCookie];
+      await fireChanged(eventCookie);
+      assert.deepEqual(mock.removed, [], `${label}: event keeps ${name}`);
+      assert.equal(mock.cookies.length, 1, `${label}: event cookie stays`);
+
+      mock.cookies = [cookieOnKey(name, probeKey)];
+      mock.removed = [];
+      mock.removeAttempts = [];
+      const res = await sendMessage({
+        type: "sweep",
+        storeId: "0",
+        host: "www.example.com",
+        category,
+      });
+      assert.equal(res.removed, 0, `${label}: sweep removes no ${name}`);
+      assert.deepEqual(mock.removed, [], `${label}: sweep keeps ${name}`);
+      assert.equal(mock.cookies.length, 1, `${label}: sweep cookie stays`);
+    }
+  }
+
+  await expectWarnsAndKeeps(
+    "flag only in another store",
+    () => {
+      mock.store.siteChoices = { "0": choices(() => "refuse") };
+      mock.store.siteChoiceAcks = { "1": acks(() => true) };
+    },
+    ".example.com"
+  );
+
+  for (const missing of keys) {
+    await expectWarnsAndKeeps(
+      `flag missing for ${missing}`,
+      () => {
+        mock.store.siteChoices = { "0": choices(() => "refuse") };
+        mock.store.siteChoiceAcks = {
+          "0": acks((key) => key !== missing),
+        };
+      },
+      missing
+    );
+  }
+
+  await expectWarnsAndKeeps(
+    "one key Allow with a leftover flag",
+    () => {
+      const allowedKey = ".example.com";
+      mock.store.siteChoices = {
+        "0": choices((key) => (key === allowedKey ? "allow" : "refuse")),
+      };
+      mock.store.siteChoiceAcks = { "0": acks(() => true) };
+    },
+    ".example.com"
+  );
+
+  await expectWarnsAndKeeps(
+    "inherited choices at key level",
+    () => {
+      const store = Object.create(choices(() => "refuse"));
+      mock.store.siteChoices = { "0": store };
+      mock.store.siteChoiceAcks = { "0": acks(() => true) };
+    },
+    ".example.com"
+  );
+
+  await expectWarnsAndKeeps(
+    "inherited choices at category level",
+    () => {
+      const store = Object.fromEntries(
+        keys.map((key) => [
+          key,
+          Object.create({ unknown: "refuse", social: "refuse" }),
+        ])
+      );
+      mock.store.siteChoices = { "0": store };
+      mock.store.siteChoiceAcks = { "0": acks(() => true) };
+    },
+    ".example.com"
+  );
+
+  await expectWarnsAndKeeps(
+    "inherited flags at key level",
+    () => {
+      mock.store.siteChoices = { "0": choices(() => "refuse") };
+      mock.store.siteChoiceAcks = { "0": Object.create(acks(() => true)) };
+    },
+    ".example.com"
+  );
+
+  await expectWarnsAndKeeps(
+    "inherited flags at category level",
+    () => {
+      const ackStore = Object.fromEntries(
+        keys.map((key) => [
+          key,
+          Object.create({ unknown: true, social: true }),
+        ])
+      );
+      mock.store.siteChoices = { "0": choices(() => "refuse") };
+      mock.store.siteChoiceAcks = { "0": ackStore };
+    },
+    ".example.com"
+  );
+});
+
+test("step 4a1 round 1 group F events use cookie store and cookie key", async () => {
+  reset();
+  await setSitePolicy({ storeId: "1", host: "example.com" }, "analytics", "refuse", {
+    acknowledge: true,
+  });
+  await setSitePolicy({ storeId: "0", host: "example.com" }, "analytics", "allow");
+  const inStore1 = cookie("_ga", ".example.com", { storeId: "1" });
+  const inStore0 = cookie("_ga", ".example.com", { storeId: "0" });
+  mock.cookies = [inStore1, inStore0];
+  await fireChanged(inStore1);
+  assert.deepEqual(mock.removed, ["_ga"]);
+  assert.equal(mock.removeAttempts.length, 1);
+  assert.equal(mock.removeAttempts[0].storeId, "1");
+  assert.equal(mock.cookies.length, 1);
+  assert.equal(mock.cookies[0].storeId, "0");
+  await fireChanged(inStore0);
+  assert.equal(mock.removeAttempts.length, 1);
+  assert.equal(mock.cookies.length, 1);
+  assert.equal(mock.cookies[0].storeId, "0");
+
+  reset();
+  await setSitePolicy(place("example.com"), "analytics", "refuse", {
+    acknowledge: true,
+  });
+  const noStore = cookie("_ga", ".example.com", { storeId: undefined });
+  mock.cookies = [noStore];
+  await fireChanged(noStore);
+  assert.deepEqual(mock.removed, []);
+  assert.equal(mock.removeAttempts.length, 0);
+  assert.equal(mock.cookies.length, 1);
+
+  const hostOnlyKey = "www.example.com";
+  const sharedKey = ".www.example.com";
+  const directions = [
+    {
+      label: "host-only allowed, shared refused",
+      allowedKey: hostOnlyKey,
+      refusedKey: sharedKey,
+      stay: [
+        cookie("_ga", hostOnlyKey, { hostOnly: true, storeId: "0" }),
+      ],
+      remove: [
+        cookie("_gid", ".www.example.com", {
+          hostOnly: false,
+          storeId: "0",
+        }),
+        cookie("_gid", "www.example.com", {
+          hostOnly: false,
+          storeId: "0",
+        }),
+      ],
+    },
+    {
+      label: "shared allowed, host-only refused",
+      allowedKey: sharedKey,
+      refusedKey: hostOnlyKey,
+      stay: [
+        cookie("_gid", ".www.example.com", {
+          hostOnly: false,
+          storeId: "0",
+        }),
+        cookie("_gid", "www.example.com", {
+          hostOnly: false,
+          storeId: "0",
+        }),
+      ],
+      remove: [
+        cookie("_ga", hostOnlyKey, { hostOnly: true, storeId: "0" }),
+      ],
+    },
+  ];
+  for (const direction of directions) {
+    reset();
+    mock.store.siteChoices = {
+      "0": {
+        [hostOnlyKey]: {
+          analytics:
+            direction.allowedKey === hostOnlyKey ? "allow" : "refuse",
+        },
+        [sharedKey]: {
+          analytics: direction.allowedKey === sharedKey ? "allow" : "refuse",
+        },
+      },
+    };
+    mock.store.siteChoiceAcks = {
+      "0": { [direction.refusedKey]: { analytics: true } },
+    };
+    for (const allowed of direction.stay) {
+      mock.cookies = [allowed];
+      mock.removed = [];
+      mock.removeAttempts = [];
+      await fireChanged(allowed);
+      assert.deepEqual(mock.removeAttempts, [], `${direction.label}: allowed stays`);
+      assert.equal(mock.cookies.length, 1, `${direction.label}: allowed cookie stays`);
+    }
+    for (const refused of direction.remove) {
+      mock.cookies = [refused];
+      mock.removed = [];
+      mock.removeAttempts = [];
+      await fireChanged(refused);
+      assert.deepEqual(mock.removed, [refused.name], `${direction.label}: refused removed`);
+      assert.equal(mock.removeAttempts.length, 1, `${direction.label}: one removal`);
+      assert.equal(mock.removeAttempts[0].storeId, "0");
+      assert.equal(mock.cookies.length, 0, `${direction.label}: refused cookie gone`);
+    }
+  }
+});
+
+test("step 4a1 round 1 group G sweep input checks store and old storage keys", async () => {
+  reset();
+  await setGlobalPolicy("analytics", "refuse", { acknowledge: true });
+  mock.cookies = [cookie("_ga", ".example.com", { storeId: "0" })];
+  const invalid = [
+    { type: "sweep", storeId: 0, host: "example.com", category: "analytics" },
+    { type: "sweep", host: "example.com", category: "analytics" },
+    { type: "sweep", storeId: "0", host: "WWW.EXAMPLE.COM", category: "analytics" },
+  ];
+  for (const msg of invalid) {
+    const res = await sendMessage(msg);
+    assert.deepEqual(res, { removed: 0, kept: 0, failed: 0 }, JSON.stringify(msg));
+    assert.equal(mock.cookieGetAllCalls.length, 0, JSON.stringify(msg));
+    assert.deepEqual(mock.removeAttempts, [], JSON.stringify(msg));
+  }
+  assert.deepEqual(mock.removed, []);
+
+  const valid = await sendMessage({
+    type: "sweep",
+    storeId: "0",
+    host: "example.com",
+    category: "analytics",
+  });
+  assert.deepEqual(valid, { removed: 1, kept: 0, failed: 0 });
+  assert.equal(mock.cookieGetAllCalls.length, 1);
+  assert.deepEqual(mock.cookieGetAllCalls, [{ storeId: "0" }]);
+  for (const keys of mock.storageGetCalls) {
+    const list = Array.isArray(keys) ? keys : [keys];
+    assert.equal(list.includes("sites"), false, JSON.stringify(keys));
+    assert.equal(list.includes("siteAcks"), false, JSON.stringify(keys));
+  }
+
+  reset();
+  await getState();
+  assert.deepEqual(mock.storageGetCalls, [
+    ["policy", "siteChoices", "siteChoiceAcks", "policyAcks", "autoReject"],
+  ]);
+  assert.equal(mock.storageGetCalls[0].includes("sites"), false);
+  assert.equal(mock.storageGetCalls[0].includes("siteAcks"), false);
+});
+
+test("step 4a1 round 1 group H sweep keeps shared cookie after mid-sweep shared-key change", async () => {
+  const sharedKey = ".example.com";
+  const scenarios = [
+    {
+      label: "shared key to Allow",
+      category: "analytics",
+      names: ["_ga", "_gid", "_clsk"],
+      change: () => {
+        const store = { ...mock.store.siteChoices["0"] };
+        store[sharedKey] = { ...store[sharedKey], analytics: "allow" };
+        mock.store.siteChoices = { ...mock.store.siteChoices, "0": store };
+      },
+    },
+    {
+      label: "shared key back to default",
+      category: "analytics",
+      names: ["_ga", "_gid", "_clsk"],
+      change: () => {
+        const store = { ...mock.store.siteChoices["0"] };
+        delete store[sharedKey];
+        mock.store.siteChoices = { ...mock.store.siteChoices, "0": store };
+      },
+    },
+    {
+      label: "shared key without its acknowledgement",
+      category: "unknown",
+      names: ["madeUpOne", "madeUpTwo", "madeUpThree"],
+      change: () => {
+        const acks = { ...mock.store.siteChoiceAcks["0"] };
+        acks[sharedKey] = { ...acks[sharedKey] };
+        delete acks[sharedKey].unknown;
+        mock.store.siteChoiceAcks = {
+          ...mock.store.siteChoiceAcks,
+          "0": acks,
+        };
+      },
+    },
+  ];
+  for (const { label, category, names, change } of scenarios) {
+    reset();
+    await setSitePolicy(place("example.com"), category, "refuse", {
+      acknowledge: true,
+    });
+    const [firstName, sharedName, thirdName] = names;
+    mock.cookies = [
+      cookie(firstName, "example.com", { hostOnly: true, storeId: "0" }),
+      cookie(sharedName, ".example.com", { hostOnly: false, storeId: "0" }),
+      cookie(thirdName, "example.com", { hostOnly: true, storeId: "0" }),
+    ];
+    let removals = 0;
+    mock.removeImpl = async (details) => {
+      removals++;
+      if (removals === 1) change();
+      const index = mock.cookies.findIndex(
+        (c) => c.name === details.name && c.storeId === details.storeId
+      );
+      if (index !== -1) {
+        mock.removed.push(details.name);
+        mock.cookies.splice(index, 1);
+      }
+      return { name: details.name, url: details.url, storeId: details.storeId };
+    };
+    const res = await sendMessage({
+      type: "sweep",
+      storeId: "0",
+      host: "example.com",
+      category,
+    });
+    assert.deepEqual(res, { removed: 2, kept: 1, failed: 0 }, label);
+    assert.deepEqual(mock.cookies.map((c) => c.name), [sharedName], label);
+    assert.deepEqual(
+      mock.removed.slice().sort(),
+      [firstName, thirdName].sort(),
+      label
+    );
+    assert.equal(removals, 2, label);
   }
 });

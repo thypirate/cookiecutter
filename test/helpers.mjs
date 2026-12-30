@@ -18,6 +18,10 @@ export const mock = {
   setImpl: null,
   tabsQuery: null,
   tabsQueryCalls: [],
+  storageGetCalls: [],
+  cookieGetAllCalls: [],
+  getAllCookieStoresImpl: null,
+  getAllCookieStoresCalls: [],
   sendMessageImpl: null,
   sentMessages: [],
   lockRequests: [],
@@ -68,6 +72,10 @@ export function reset() {
   mock.setImpl = null;
   mock.tabsQuery = null;
   mock.tabsQueryCalls = [];
+  mock.storageGetCalls = [];
+  mock.cookieGetAllCalls = [];
+  mock.getAllCookieStoresImpl = null;
+  mock.getAllCookieStoresCalls = [];
   mock.sendMessageImpl = null;
   mock.sentMessages = [];
   mock.lockRequests = [];
@@ -86,6 +94,7 @@ const api = {
   storage: {
     local: {
       get(keys, cb) {
+        mock.storageGetCalls.push(Array.isArray(keys) ? keys.slice() : keys);
         if (mock.getImpl) {
           const result = mock.getImpl(keys);
           if (typeof cb === "function") {
@@ -109,8 +118,20 @@ const api = {
   cookies: {
     onChanged: { addListener: (fn) => mock.listeners.changed.push(fn) },
     getAll: (details) => {
+      mock.cookieGetAllCalls.push(details ? { ...details } : details);
       if (mock.getAllImpl) return Promise.resolve(mock.getAllImpl(details));
-      return Promise.resolve(mock.cookies.slice());
+      let list = mock.cookies.slice();
+      if (details && details.storeId !== undefined) {
+        list = list.filter((c) => c.storeId === details.storeId);
+      }
+      return Promise.resolve(list);
+    },
+    getAllCookieStores: () => {
+      mock.getAllCookieStoresCalls.push(true);
+      if (mock.getAllCookieStoresImpl) {
+        return Promise.resolve(mock.getAllCookieStoresImpl());
+      }
+      return Promise.resolve([{ id: "0", tabIds: [1] }]);
     },
     remove: (details) => {
       mock.removeAttempts.push({
@@ -124,7 +145,9 @@ const api = {
       // by name (two sites can set a cookie of the same name).
       const host = url ? new URL(url).hostname : null;
       const matches = (c) =>
-        c.name === name && (!host || c.domain.replace(/^\./, "") === host);
+        c.name === name &&
+        (!host || c.domain.replace(/^\./, "") === host) &&
+        (storeId === undefined || c.storeId === storeId);
       if (!mock.cookies.some(matches)) return Promise.resolve(null);
       mock.cookies = mock.cookies.filter((c) => !matches(c));
       mock.removed.push(name);
@@ -146,7 +169,9 @@ const api = {
     query: (...args) => {
       mock.tabsQueryCalls.push(args);
       if (!mock.tabsQuery) {
-        return Promise.resolve([{ id: 1, url: "https://www.example.com/" }]);
+        return Promise.resolve([
+          { id: 1, url: "https://www.example.com/", incognito: false },
+        ]);
       }
       return Promise.resolve(mock.tabsQuery(...args));
     },

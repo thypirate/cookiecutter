@@ -3,11 +3,13 @@
 import browser from "./browser.js";
 import { classify } from "./cookie-db.js";
 import {
-  baseDomain,
   choiceFor,
+  cookieKey,
+  covers,
   decide,
   getState,
   isKnownCategory,
+  siteKeys,
 } from "./storage.js";
 
 const POPUP_PATH = "src/popup.html";
@@ -52,28 +54,40 @@ browser.cookies.onChanged.addListener(async ({ cookie, removed, cause }) => {
   // non-explicit causes to avoid loops.
   if (removed) return;
   if (cause && cause !== "explicit") return;
+  if (typeof cookie?.storeId !== "string" || !cookie.storeId) return;
 
   const info = classify(cookie);
-  const domain = baseDomain(cookie.domain);
+  const place = { storeId: cookie.storeId, key: cookieKey(cookie) };
   let state;
   try {
     state = await getState();
   } catch {
     return;
   }
-  const decision = decide(state, domain, info);
+  const decision = decide(state, place, info);
   if (decision.action === "delete") {
     await removeCookie(cookie);
   }
 });
 
-async function sweep(domain, category) {
-  if (typeof domain !== "string" || !domain) return zeroResult();
+async function sweep(storeId, host, category) {
+  if (typeof storeId !== "string" || !storeId) return zeroResult();
+  const keys = siteKeys(host);
+  if (keys.length === 0) return zeroResult();
   if (!isKnownCategory(category) || category === "necessary") {
     return zeroResult();
   }
 
-  // Reread the saved choice; stop unless this site/category is explicitly
+  const ownPlace = { storeId, key: keys[0] };
+  const isExplicitRefuse = (currentState) => {
+    const choice = choiceFor(currentState, ownPlace, category);
+    return (
+      (choice.origin === "site" || choice.origin === "global") &&
+      choice.decision === "refuse"
+    );
+  };
+
+  // Reread the saved choice; stop unless the host's own key is explicitly
   // refused. Never trust a choice or classification from the message.
   let state;
   try {
@@ -81,48 +95,48 @@ async function sweep(domain, category) {
   } catch {
     return errorResult();
   }
-  const choice = choiceFor(state, domain, category);
-  if (
-    (choice.origin !== "site" && choice.origin !== "global") ||
-    choice.decision !== "refuse"
-  ) {
-    return zeroResult();
-  }
+  if (!isExplicitRefuse(state)) return zeroResult();
 
   const result = zeroResult();
   let all;
   try {
-    all = await browser.cookies.getAll({});
+    all = await browser.cookies.getAll({ storeId });
   } catch {
     return errorResult(result);
   }
   for (const cookie of all) {
-    if (baseDomain(cookie.domain) !== domain) continue;
+    if (!cookie || cookie.storeId !== storeId) continue;
+    if (!covers(host, cookie)) continue;
     const info = classify(cookie);
     if (info.category !== category) continue;
-    const decision = decide(state, domain, info);
-    if (decision.action === "delete") {
-      let freshState;
-      try {
-        freshState = await getState();
-      } catch {
-        return errorResult(result);
-      }
-      const freshChoice = choiceFor(freshState, domain, category);
-      if (
-        (freshChoice.origin !== "site" && freshChoice.origin !== "global") ||
-        freshChoice.decision !== "refuse"
-      ) {
-        return result;
-      }
-      const freshDecision = decide(freshState, domain, info);
-      if (freshDecision.action === "delete") {
-        const outcome = await removeCookie(cookie);
-        if (outcome === "removed") result.removed++;
-        else result.failed++;
-      } else {
-        result.kept++;
-      }
+    const place = { storeId, key: cookieKey(cookie) };
+    const decision = decide(state, place, info);
+    if (decision.action !== "delete") {
+      result.kept++;
+      continue;
+    }
+    let freshState;
+    try {
+      freshState = await getState();
+    } catch {
+      return errorResult(result);
+    }
+    if (!isExplicitRefuse(freshState)) return result;
+    // A default Refuse never deletes in a sweep: the cookie's own key must
+    // also be an explicit site or global Refuse.
+    const ownChoice = choiceFor(freshState, place, category);
+    if (
+      (ownChoice.origin !== "site" && ownChoice.origin !== "global") ||
+      ownChoice.decision !== "refuse"
+    ) {
+      result.kept++;
+      continue;
+    }
+    const freshDecision = decide(freshState, place, info);
+    if (freshDecision.action === "delete") {
+      const outcome = await removeCookie(cookie);
+      if (outcome === "removed") result.removed++;
+      else result.failed++;
     } else {
       result.kept++;
     }
@@ -136,7 +150,7 @@ browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse(zeroResult());
     return;
   }
-  sweep(msg.domain, msg.category)
+  sweep(msg.storeId, msg.host, msg.category)
     .then((result) => sendResponse(result))
     .catch(() => sendResponse(errorResult()));
   return true; // keep the channel open for the async response

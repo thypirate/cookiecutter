@@ -132,34 +132,53 @@ fresh copy of the EasyList file to update.
 The single source of truth, persisted in `chrome.storage.local`.
 
 - **`DEFAULT_POLICY`** — the global default decision per category.
-- **`getState()`** → `{ policy, storedPolicy, sites, policyAcks, siteAcks, autoReject }`.
+- **`getState()`** → `{ policy, storedPolicy, siteChoices, siteChoiceAcks, policyAcks, autoReject }`.
   - `policy` — merged defaults for display only.
   - `storedPolicy` — explicit global choices exactly as stored, never defaults.
-  - `sites` — per-domain overrides, e.g. `{ "example.com": { analytics: "allow" } }`.
-  - `policyAcks` / `siteAcks` — saved warning acknowledgements per category and scope.
+  - `siteChoices` — per-store, per-key overrides, e.g.
+    `{ "0": { "www.example.com": { analytics: "allow" }, ".example.com": { analytics: "allow" } } }`.
+  - `siteChoiceAcks` — saved warning acknowledgements with the same nested shape.
+  - `policyAcks` — saved global warning acknowledgements per category.
   - `autoReject` — the banner auto-reject switch (default `true`).
+  - The old `sites` and `siteAcks` are never read.
 - **`setGlobalPolicy / setSitePolicy / clearSitePolicy / setAutoReject`** —
-  mutators. A Refuse needs `{ acknowledge: true }` unless the same scope already
-  has a saved Refuse for that category with an acknowledgement exactly `true`;
-  a leftover flag alone does not skip the warning. Without it nothing is
-  written and the call returns `{ ok: false, needsWarning: true }`. Necessary
-  cannot be refused. A confirmed Refuse saves the choice and acknowledgement in
-  one write; Allow and reset remove the acknowledgement.
-- **`choiceFor(state, domain, category)`** — resolves `{ decision, origin }`:
-  **a per-site override wins over the global choice, which wins over the
-  default.** `decisionFor` returns only the effective decision.
-- **`decide(state, site, info)`** — the shared decision used by display, events
-  and sweeps. Returns `{ action, origin, reason }` with `action` `keep` or
-  `delete` and `origin` `site`, `global` or `default`. In order: Necessary
-  keeps, Allow keeps, a missing or unknown source or category keeps, then the
-  rule table applies. A refused category deletes `exact` and `vendor` matches.
-  A `pattern` (name guess) or `unknown` cookie is deleted only for an explicit
+  mutators. `setSitePolicy` takes a place `{ storeId, host }` and changes one
+  category under every key of that host in one locked write; all other keys,
+  stores and categories stay. An empty store ID or unusable host returns
+  `{ ok: false, error: "invalid-site" }` and writes nothing. A Refuse needs
+  `{ acknowledge: true }` unless every key of the host already has a saved
+  Refuse for that category and its own acknowledgement exactly `true`; a
+  leftover flag alone does not skip the warning. Without it nothing is written
+  and the call returns `{ ok: false, needsWarning: true }`. Necessary cannot be
+  refused. A confirmed Refuse saves the choice and acknowledgement in one write
+  for every key; Allow removes the acknowledgement from every key. Reset clears
+  the same keys in that store only.
+- **`siteKeys(host)`** — returns the keys a choice saves under, in order: the
+  host, its dot key and each parent at a dot, for example `www.example.com`,
+  `.www.example.com`, `.example.com`. IPs and single names such as `localhost`
+  use only themselves. A final dot makes another site and stays on every key:
+  `www.example.com.` gives `www.example.com.`, `.www.example.com.`, `.example.com.`.
+  Unusable hosts (empty, upper case, invalid labels, ports) return `[]`.
+- **`cookieKey(cookie)`** — one key: the host for a host-only cookie, a leading
+  dot for a shared cookie. If `hostOnly` is missing, a leading dot in `domain`
+  means shared. An unusable domain, a shared IP or a shared single name gives
+  `null`.
+- **`covers(host, cookie)`** — true when `siteKeys(host)` contains
+  `cookieKey(cookie)`. The path is ignored, and the two always agree.
+- **`choiceFor(state, { storeId, key }, category)`** — resolves
+  `{ decision, origin }`: **a per-key site override wins over the global
+  choice, which wins over the default.** `decisionFor` returns only the
+  effective decision.
+- **`decide(state, { storeId, key }, info)`** — the shared decision used by
+  display, events and sweeps. Returns `{ action, origin, reason }` with `action`
+  `keep` or `delete` and `origin` `site`, `global` or `default`. With a null key
+  it keeps the cookie with reason `unknown-site`. In order: Necessary keeps,
+  Allow keeps, a missing or unknown source or category keeps, then the rule
+  table applies. A refused category deletes `exact` and `vendor` matches. A
+  `pattern` (name guess) or `unknown` cookie is deleted only for an explicit
   site or global Refuse with an acknowledgement from that same scope; otherwise
   it stays. A `domain` (company guess) always stays. A default Refuse never
   deletes a guess or unknown cookie.
-- **`baseDomain(host)`** — reduces `.foo.example.co.uk` to its registrable base
-  (`example.co.uk`) so cookies and rules group per real site. (Simplified
-  public-suffix handling — good enough for normal sites.)
 
 ### `src/background.js` — the engine (service worker)
 One job: **clean up refused cookies and apply confirmed sweeps.**
@@ -167,22 +186,26 @@ One job: **clean up refused cookies and apply confirmed sweeps.**
 browser.cookies.onChanged.addListener(({ cookie, removed, cause }) => { ... });
 ```
 When a cookie is freshly set, it `classify()`s it, reads `getState()` and calls
-`decide()`; only a `delete` result calls `cookies.remove()`. Removal events and
-non-explicit causes are ignored.
+`decide()` with `{ storeId: cookie.storeId, key: cookieKey(cookie) }`; only a
+`delete` result calls `cookies.remove()`. Removal events, non-explicit causes
+and a missing store are ignored.
 
-The popup sends `{ type: "sweep", domain, category }`. The worker accepts it
-only when `sender.id` is this extension and `sender.url` without query or hash
-equals `runtime.getURL("src/popup.html")` (a sender with a tab is fine), with a
-known non-Necessary category. It rereads the saved choice and stops unless that
-site/category is explicitly refused. It classifies each cookie again in the
-worker, touches only that domain and category, and applies `decide()` per
-cookie. Before every removal it rereads the saved choice again, stops the sweep
-if the site/category is no longer an explicit Refuse, and re-runs `decide()`
-with the fresh state, keeping the counts so far. It returns
-`{ removed, kept, failed }`; a removal counts only when `cookies.remove`
-returns details, while null or a thrown call counts as failed. If reading the
-state or cookies fails, the answer carries `error: true` with the counts so
-far. It always answers the popup. Error logging is omitted.
+The popup sends `{ type: "sweep", storeId, host, category }`. The worker accepts
+it only when `sender.id` is this extension and `sender.url` without query or
+hash equals `runtime.getURL("src/popup.html")` (a sender with a tab is fine),
+with a known non-Necessary category. It answers zero counts and reads no cookies
+if the store or host is unusable, or if the host's own key
+(`siteKeys(host)[0]`) is not explicitly refused by a site or global choice. It
+reads `getAll({ storeId })` and keeps only cookies in that store that `covers`
+accepts. It classifies each cookie again in the worker, touches only that
+category, and decides each cookie with its own key. A default Refuse never
+deletes anything in a sweep. Before each removal it rereads the choices; it
+stops if the host's own key is no longer an explicit Refuse, and otherwise
+re-decides that cookie with its own key. It returns `{ removed, kept, failed }`;
+a removal counts only when `cookies.remove` returns details, while null or a
+thrown call counts as failed. If reading the state or cookies fails, the answer
+carries `error: true` with the counts so far. It always answers the popup.
+Error logging is omitted. Forged extra fields, such as a key list, are ignored.
 
 
 ### `src/content.js` — auto-reject cookie banners
@@ -236,26 +259,38 @@ For cookies that land in `unknown`, this is a **stub**: `callModel()` returns
 What you see when you click the toolbar icon.
 
 `popup.js` flow on open (`refresh()`):
-1. Find the active tab and its `baseDomain`.
-2. Load `getState()`, set the "Auto-reject website cookie banners" checkbox.
-3. `cookies.getAll()`, keep those whose `baseDomain` matches the site,
-   `groupByCategory()` via `classify()`.
+1. Find the active tab and read its `id`, `url` and `incognito`. If
+   `incognito` is not exactly `false`, show “Cookie Cutter does not work in
+   private windows yet.”, read no cookies, save nothing and leave the
+   auto-reject box disabled.
+2. Check the URL is HTTP(S) and take its full host. Load `getAllCookieStores()`
+   and require exactly one store to list the tab ID; otherwise show “Could not
+   check the cookies. Try again.”
+3. Load `getState()`, set the "Auto-reject website cookie banners" checkbox.
+   Call `cookies.getAll({ storeId })` and keep cookies in that store that
+   `covers(host, cookie)` accepts; `groupByCategory()` via `classify()`. The
+   site label shows the full host. When the host has more than one key, one
+   note under the label says the choice also covers shared cookies and the last
+   choice wins.
 4. `enrichUnknown()` — hand any `unknown` cookies to the AI placeholder (no-op
    today).
 5. `render()` — one section per category with a count, blurb, each cookie's
    name, description and `🏢 owner`. Necessary has no buttons and says
    **Always kept**. Other categories show **Allow/Refuse** with the effective
-   choice highlighted. If a refused category keeps cookies, a note says how
-   many and why, for example “2 stay: we are not sure what they are.” New UI is
-   built with `createElement` and `textContent`.
+   choice highlighted. Each row is decided with its own key; when those choices
+   differ, neither button is highlighted and **Mixed** appears. If a refused
+   choice keeps cookies, a note says how many and why, for example “2 stay: we
+   are not sure what they are.” It counts only cookies whose own choice is
+   Refuse. New UI is built with `createElement` and `textContent`.
 
-Clicking Allow saves a per-site Allow via `setSitePolicy()` and removes any
-saved acknowledgement. Clicking Refuse calls `setSitePolicy()`; if the shared
-rule needs a warning, an inline warning appears inside the category with
-**Refuse anyway** and **Cancel**. Unidentified uses its own warning text; other
-categories use the guess warning. Cancel writes and sends nothing. Refuse
+Clicking Allow saves a per-site Allow via `setSitePolicy()` for the host and
+removes any saved acknowledgement. Clicking Refuse calls `setSitePolicy()`; if
+the shared rule needs a warning, an inline warning appears inside the category
+with **Refuse anyway** and **Cancel**. Unidentified uses its own warning text;
+other categories use the guess warning. Cancel writes and sends nothing. Refuse
 anyway saves the choice with `{ acknowledge: true }` and sends
-`{ type: "sweep", domain, category }` for that category only, then refreshes.
+`{ type: "sweep", storeId, host, category }` for that category only, then
+refreshes.
 The status says “Nothing to remove now.” only when nothing was removed and
 nothing failed. If a removal failed and none worked, it says “Could not remove
 N cookie(s).” If a sweep

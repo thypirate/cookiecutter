@@ -5,9 +5,11 @@ import {
   getState,
   setSitePolicy,
   setAutoReject,
-  decisionFor,
   decide,
-  baseDomain,
+  choiceFor,
+  cookieKey,
+  covers,
+  siteKeys,
 } from "./storage.js";
 
 const $content = document.getElementById("content");
@@ -15,7 +17,32 @@ const $site = document.getElementById("site-label");
 const $status = document.getElementById("status");
 const $autoReject = document.getElementById("auto-reject");
 
+const SITE_NOTE_TEXT =
+  "Your choice also covers cookies this site shares with related addresses. The last choice wins.";
+
 let savedAutoReject = true;
+let siteNote = null;
+
+function updateSiteNote(host) {
+  if (host && siteKeys(host).length > 1) {
+    if (!siteNote) {
+      if (
+        !$site.parentNode ||
+        typeof $site.parentNode.insertBefore !== "function"
+      ) {
+        return;
+      }
+      siteNote = makeElement("p", "site-note");
+      $site.parentNode.insertBefore(siteNote, $site.nextSibling ?? null);
+    }
+    siteNote.textContent = SITE_NOTE_TEXT;
+    return;
+  }
+  if (siteNote) {
+    siteNote.remove();
+    siteNote = null;
+  }
+}
 
 $autoReject.addEventListener("change", async () => {
   if ($autoReject.disabled) return;
@@ -117,10 +144,12 @@ function keptNoteText(reason, count) {
   }.`;
 }
 
-function render(domain, state, groups) {
-  $site.textContent = domain;
+function render(host, storeId, state, groups) {
+  $site.textContent = host;
+  updateSiteNote(host);
   $content.innerHTML = "";
 
+  const hostPlace = { storeId, host };
   const present = CATEGORY_ORDER.filter((c) => groups[c]?.length);
   if (!present.length) {
     $content.innerHTML = `<p class="hint">No cookies found for this site. 🎉</p>`;
@@ -129,19 +158,36 @@ function render(domain, state, groups) {
 
   for (const cat of present) {
     const meta = CATEGORIES[cat];
-    const items = groups[cat];
-    const effective = decisionFor(state, domain, cat);
+    const rows = groups[cat].map((entry) => {
+      const place = { storeId, key: cookieKey(entry.cookie) };
+      return {
+        ...entry,
+        place,
+        choice: choiceFor(state, place, cat),
+        decision: decide(state, place, entry.info),
+      };
+    });
+    const decisions = new Set(
+      rows.map((row) =>
+        row.choice.decision === "allow" || row.choice.decision === "refuse"
+          ? row.choice.decision
+          : "none"
+      )
+    );
+    const mixed = decisions.size > 1;
+    const effective = mixed ? null : [...decisions][0];
     const isNecessary = cat === "necessary";
 
     const section = makeElement("section", "category");
     const head = makeElement("div", "category-head");
     const title = makeElement("span", "category-title", meta.label);
-    title.appendChild(makeElement("span", "count", ` (${items.length})`));
+    title.appendChild(makeElement("span", "count", ` (${rows.length})`));
     head.appendChild(title);
 
     if (isNecessary) {
       head.appendChild(makeElement("span", "always-kept", "Always kept"));
     } else {
+      if (mixed) head.appendChild(makeElement("span", "mixed", "Mixed"));
       const toggle = makeElement("span", "toggle");
       for (const choice of ["allow", "refuse"]) {
         const btn = makeElement(
@@ -151,8 +197,8 @@ function render(domain, state, groups) {
         );
         btn.setAttribute("data-decision", choice);
         btn.addEventListener("click", () => {
-          if (choice === "allow") onAllow(domain, cat);
-          else onRefuseClick(section, domain, cat);
+          if (choice === "allow") onAllow(hostPlace, cat);
+          else onRefuseClick(section, hostPlace, cat);
         });
         toggle.appendChild(btn);
       }
@@ -161,16 +207,15 @@ function render(domain, state, groups) {
     section.appendChild(head);
     section.appendChild(makeElement("p", "category-blurb", meta.blurb));
 
-    const decisions = items.map((entry) => ({
-      ...entry,
-      decision: decide(state, domain, entry.info),
-    }));
-
-    if (effective === "refuse" && !isNecessary) {
+    if (!isNecessary) {
       const counts = new Map();
-      for (const { decision } of decisions) {
-        if (decision.action !== "keep") continue;
-        counts.set(decision.reason, (counts.get(decision.reason) || 0) + 1);
+      for (const row of rows) {
+        if (row.choice.decision !== "refuse") continue;
+        if (row.decision.action !== "keep") continue;
+        counts.set(
+          row.decision.reason,
+          (counts.get(row.decision.reason) || 0) + 1
+        );
       }
       for (const [reason, count] of counts) {
         section.appendChild(
@@ -180,7 +225,7 @@ function render(domain, state, groups) {
     }
 
     const list = document.createElement("div");
-    for (const { cookie, info } of decisions) {
+    for (const { cookie, info } of rows) {
       const row = makeElement("div", "cookie");
       row.appendChild(makeElement("div", "name", cookie.name));
       row.appendChild(
@@ -196,7 +241,7 @@ function render(domain, state, groups) {
   }
 }
 
-function showWarning(section, domain, category) {
+function showWarning(section, place, category) {
   if (section.querySelector(".warning")) return;
   const warning = makeElement("div", "warning");
   warning.appendChild(makeElement("p", "warning-text", warningText(category)));
@@ -207,7 +252,7 @@ function showWarning(section, domain, category) {
   confirm.addEventListener("click", async () => {
     let res;
     try {
-      res = await setSitePolicy(domain, category, "refuse", {
+      res = await setSitePolicy(place, category, "refuse", {
         acknowledge: true,
       });
     } catch {
@@ -218,7 +263,7 @@ function showWarning(section, domain, category) {
       setStatus("Could not save your choice. Try again.");
       return;
     }
-    await sweepAndReport(domain, category);
+    await sweepAndReport(place, category);
     await refresh();
   });
 
@@ -234,12 +279,13 @@ function showWarning(section, domain, category) {
   section.appendChild(warning);
 }
 
-async function sweepAndReport(domain, category) {
+async function sweepAndReport(place, category) {
   let res;
   try {
     res = await browser.runtime.sendMessage({
       type: "sweep",
-      domain,
+      storeId: place.storeId,
+      host: place.host,
       category,
     });
   } catch {
@@ -262,10 +308,10 @@ async function sweepAndReport(domain, category) {
   else setStatus("Nothing to remove now.");
 }
 
-async function onAllow(domain, category) {
+async function onAllow(place, category) {
   let res;
   try {
-    res = await setSitePolicy(domain, category, "allow");
+    res = await setSitePolicy(place, category, "allow");
   } catch {
     setStatus("Could not save your choice. Try again.");
     return;
@@ -278,58 +324,89 @@ async function onAllow(domain, category) {
   await refresh();
 }
 
-async function onRefuseClick(section, domain, category) {
+async function onRefuseClick(section, place, category) {
   let res;
   try {
-    res = await setSitePolicy(domain, category, "refuse");
+    res = await setSitePolicy(place, category, "refuse");
   } catch {
     setStatus("Could not save your choice. Try again.");
     return;
   }
   if (res?.needsWarning) {
-    showWarning(section, domain, category);
+    showWarning(section, place, category);
     return;
   }
   if (!res?.ok) {
     setStatus("Could not save your choice. Try again.");
     return;
   }
-  await sweepAndReport(domain, category);
+  await sweepAndReport(place, category);
   await refresh();
 }
 
 async function refresh() {
   $autoReject.disabled = true;
-  let tabRead = false;
-  let rawUrl = "";
+  updateSiteNote(null);
+  let tab;
   try {
-    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
-    tabRead = true;
-    rawUrl = typeof tab?.url === "string" ? tab.url : "";
+    [tab] = await browser.tabs.query({ active: true, currentWindow: true });
   } catch {
-    tabRead = false;
-  }
-  if (!tabRead) {
     $content.innerHTML = `<p class="hint">Could not check the cookies. Try again.</p>`;
     $site.textContent = "—";
     return;
   }
-  let domain = null;
+  if (!tab) {
+    $content.innerHTML = `<p class="hint">Could not check the cookies. Try again.</p>`;
+    $site.textContent = "—";
+    return;
+  }
+  if (tab.incognito !== false) {
+    $content.innerHTML = `<p class="hint">Cookie Cutter does not work in private windows yet.</p>`;
+    $site.textContent = "—";
+    return;
+  }
+  let host = null;
+  const rawUrl = typeof tab.url === "string" ? tab.url : "";
   if (rawUrl) {
     try {
       const url = new URL(rawUrl);
       if (url.protocol === "http:" || url.protocol === "https:") {
-        domain = baseDomain(url.hostname);
+        host = url.hostname;
       }
     } catch {
-      domain = null;
+      host = null;
     }
   }
-  if (!domain) {
+  if (!host) {
     $content.innerHTML = `<p class="hint">Open a normal web page to inspect its cookies.</p>`;
     $site.textContent = "—";
     return;
   }
+  let stores;
+  try {
+    stores = await browser.cookies.getAllCookieStores();
+  } catch {
+    $content.innerHTML = `<p class="hint">Could not check the cookies. Try again.</p>`;
+    $site.textContent = "—";
+    return;
+  }
+  const matching = Array.isArray(stores)
+    ? stores.filter(
+        (store) =>
+          store && Array.isArray(store.tabIds) && store.tabIds.includes(tab.id)
+      )
+    : [];
+  if (
+    matching.length !== 1 ||
+    typeof matching[0].id !== "string" ||
+    !matching[0].id
+  ) {
+    $content.innerHTML = `<p class="hint">Could not check the cookies. Try again.</p>`;
+    $site.textContent = "—";
+    return;
+  }
+  const storeId = matching[0].id;
+  $site.textContent = host;
   let state;
   let cookies;
   try {
@@ -337,15 +414,19 @@ async function refresh() {
     savedAutoReject = Boolean(state.autoReject);
     $autoReject.checked = savedAutoReject;
     $autoReject.disabled = false;
-    cookies = (await browser.cookies.getAll({})).filter(
-      (c) => baseDomain(c.domain) === domain
+    const all = await browser.cookies.getAll({ storeId });
+    cookies = all.filter(
+      (cookie) =>
+        cookie &&
+        cookie.storeId === storeId &&
+        covers(host, cookie)
     );
   } catch {
     $content.innerHTML = `<p class="hint">Could not check the cookies. Try again.</p>`;
     return;
   }
   const groups = await enrichUnknown(groupByCategory(cookies));
-  render(domain, state, groups);
+  render(host, storeId, state, groups);
 }
 
 refresh();

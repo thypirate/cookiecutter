@@ -31,19 +31,19 @@ Manifest V3. There are three separate contexts:
 | Popup | `src/popup.html`, `src/popup.js`, `src/popup.css` | ES module |
 | Every page and frame | `src/banner-db.js`, then `src/content.js` | Classic scripts. `import` does not work here. |
 
-**Cookies:** `cookies.onChanged` → `classify()` in `src/cookie-db.js` → `decide()` in `src/storage.js` → delete only when it says to. The popup sends `{type: "sweep", domain, category}`; the worker checks the popup sender, category and saved choice before sweeping. Necessary cookies and domain guesses are never deleted. A name guess or unknown cookie is deleted only after an explicit Refuse with a saved acknowledgement in the same scope.
+**Cookies:** `cookies.onChanged` → `classify()` in `src/cookie-db.js` → `decide()` in `src/storage.js` → delete only when it says to. Each cookie is decided with its own key (`cookieKey(cookie)`) and its own store. The popup sends `{type: "sweep", storeId, host, category}`; the worker checks the popup sender, category and the host key choice before sweeping, and reads only that store. Necessary cookies and domain guesses are never deleted. A name guess or unknown cookie is deleted only after an explicit Refuse with a saved acknowledgement in the same scope. A default Refuse never deletes in a sweep.
 
 **`classify()`** tries scoped exact names, `KNOWN` (exact name), protected rules, vendor rules, loose name rules, then `DOMAINS`, else unknown. Every result carries `source` (`exact`, `vendor`, `pattern`, `domain` or `unknown`) and `inferred` (true only for `pattern` and `domain`).
 
 **Banners:** `src/content.js` tries `REJECT_SELECTORS`, then button text, for 8 seconds. After that it hides known banners, using `globalThis.__CG_EASYLIST_HIDE` from `src/banner-db.js`. Hiding a banner does not reject anything.
 
-**Storage** (`storage.local`): `policy` (per category), `sites` (per domain, wins over `policy`), `policyAcks` (global warning acknowledgements per category), `siteAcks` (site warning acknowledgements per domain and category), `autoReject`.
+**Storage** (`storage.local`): `policy` (per category), `siteChoices[storeId][key][category]` (per site key, wins over `policy`), `policyAcks` (global warning acknowledgements per category), `siteChoiceAcks[storeId][key][category]` (site warning acknowledgements), `autoReject`. Keys come from `siteKeys(host)`; `covers(host, cookie)` decides whether a cookie belongs to a host. Old `sites` and `siteAcks` are never read.
 
 `src/ai.js` is a stub that returns `null`. `ARCHITECTURE.md` has the long explanation of each file.
 
 ## Traps
 
-- `onChanged` gives the domain that set the cookie, not the page the user is on. A per-site choice therefore does not cover third-party cookies.
+- `onChanged` gives the domain that set the cookie, not the page the user is on. Each cookie is decided with its own key, so a per-site choice applies to that cookie's host, never to the open page's host.
 - The cookies API ignores partitioned cookies unless you pass `partitionKey`.
 - Overwriting a cookie fires two events: a removal with cause `overwrite`, then a write with cause `explicit`. Act on the second one only.
 - `ACCEPT_TEXT` is checked before `REJECT_TEXT`, so it also blocks "Continue without accepting" and "Disagree".

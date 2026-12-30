@@ -25,6 +25,7 @@ header {
 }
 header h1 { margin: 0; font-size: 15px; }
 .site { margin: 4px 0 0; color: var(--muted); font-size: 12px; word-break: break-all; }
+.site-note { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
 .block-toggle {
   display: flex;
   align-items: center;
@@ -52,6 +53,7 @@ main { max-height: 420px; overflow-y: auto; padding: 6px 0; }
 .category-title .count { color: var(--muted); font-weight: 400; }
 .category-blurb { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
 .always-kept { color: var(--allow); font-size: 12px; flex: none; }
+.mixed { color: var(--muted); font-size: 12px; margin-left: auto; padding-right: 6px; }
 .kept-note { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
 
 .warning {

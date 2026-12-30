@@ -624,6 +624,7 @@ globalThis.chrome = {
       popupMock.getAllCalls++;
       return [];
     },
+    getAllCookieStores: async () => [{ id: "0", tabIds: [1] }],
   },
   storage: {
     local: {
@@ -679,9 +680,12 @@ test("popup disables controls and skips the cookie jar without a valid page", as
 
   const cases = [
     ["missing tab", async () => []],
-    ["denied host", async () => [{ id: 1 }]],
-    ["missing URL", async () => [{ id: 1, url: "" }]],
-    ["non-HTTP(S)", async () => [{ id: 1, url: "chrome://extensions/" }]],
+    ["denied host", async () => [{ id: 1, incognito: false }]],
+    ["missing URL", async () => [{ id: 1, url: "", incognito: false }]],
+    [
+      "non-HTTP(S)",
+      async () => [{ id: 1, url: "chrome://extensions/", incognito: false }],
+    ],
     [
       "tabs.query rejection",
       async () => {
@@ -701,13 +705,13 @@ test("popup disables controls and skips the cookie jar without a valid page", as
 
 test("popup keeps controls enabled and lists cookies for an HTTP(S) page", async () => {
   const elements = await loadPopup(async () => [
-    { id: 1, url: "https://www.example.com/page" },
+    { id: 1, url: "https://www.example.com/page", incognito: false },
   ]);
   await flush();
   assert.equal(popupMock.getAllCalls, 1, "jar queried once");
   assert.equal(elements["auto-reject"].disabled, false, "control enabled");
   assert.equal(elements["auto-reject"].checked, true, "auto-reject state loaded");
-  assert.equal(elements["site-label"].textContent, "example.com");
+  assert.equal(elements["site-label"].textContent, "www.example.com");
   assert.match(elements.content.innerHTML, /No cookies found/);
 });
 
