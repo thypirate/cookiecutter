@@ -2261,3 +2261,457 @@ test("step 3c login rule wins over a vendor rule in classification order", async
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ── Step 3d: more login cookies ─────────────────────────────────────────────
+const D3_H32 = "0123456789abcdef0123456789abcdef";
+const D3_H31 = D3_H32.slice(0, 31);
+const D3_H33 = `${D3_H32}0`;
+const D3_H40 = `${D3_H32}01234567`;
+const D3_H39 = D3_H40.slice(0, 39);
+const D3_H41 = `${D3_H40}0`;
+const D3_U32 = D3_H32.toUpperCase();
+const D3_U40 = D3_H40.toUpperCase();
+
+const STEP3D_PART_A_NAMES = [
+  "next-auth.session-token",
+  "authjs.session-token",
+  "authjs.session-token.0",
+  "authjs.session-token.1",
+  "rack.session",
+  "koa.sess",
+  "koa:sess",
+  "express:sess",
+  "session.sig",
+  "session-id",
+  "sb-localhost-auth-token",
+  "sb-localhost-auth-token.0",
+  "session.auth",
+  "auth.session",
+  "session:auth",
+  "auth:session",
+  "session-auth",
+  "auth-session",
+  ".session",
+  "session.",
+  ":session",
+  "session:",
+  "-session",
+  "session-",
+  "RACK.SESSION",
+];
+
+const STEP3D_PART_B_NAMES = [
+  ".ASPXAUTH",
+  ".AspNetCore.Cookies",
+  ".AspNetCore.Identity.Application",
+  ".AspNet.Cookies",
+  `SESS${D3_H32}`,
+  `SSESS${D3_H32}`,
+  `remember_web_${D3_H40}`,
+  `remember_api-key_${D3_H40}`,
+  `remember_Admin_7_${D3_H40}`,
+  `wordpress_${D3_H32}`,
+  `wordpress_sec_${D3_H32}`,
+  `wordpress_rec_${D3_H32}`,
+  "KEYCLOAK_IDENTITY",
+  "KEYCLOAK_SESSION",
+  "KEYCLOAK_REMEMBER_ME",
+  "KEYCLOAK_IDENTITY_LEGACY",
+  "KEYCLOAK_SESSION_LEGACY",
+  "KEYCLOAK_REMEMBER_ME_LEGACY",
+  "OCSESSID",
+  `PrestaShop-${D3_H32}`,
+  "CFID",
+  "CFTOKEN",
+  "cfid",
+  "cftoken",
+  "AWSELBAuthSessionCookie",
+  "AWSELBAuthSessionCookie-0",
+  "AWSELBAuthSessionCookie-12",
+  "CognitoIdentityServiceProvider.abc123",
+  "CognitoIdentityServiceProvider.eu-west-1_abc.def",
+  "auth0.is.authenticated",
+  "auth0.mytenant.is.authenticated",
+  "auth0.Ab7.is.authenticated",
+];
+
+const STEP3D_NEAR_MISSES_BY_RULE = [
+  [
+    "ASPXAUTH",
+    ["x.ASPXAUTH", ".ASPXAUTH2", ".aspxauth", "ASPXAUTH", "xASPXAUTH"],
+  ],
+  [
+    ".AspNetCore.",
+    [
+      "x.AspNetCore.Cookies",
+      ".aspnetcore.Cookies",
+      ".AspNetCore",
+      ".AspNetCoreX.Cookies",
+      "xAspNetCore.Culture",
+    ],
+  ],
+  [
+    ".AspNet.",
+    [
+      "x.AspNet.Cookies",
+      ".aspnet.Cookies",
+      ".AspNet",
+      ".AspNetX.Cookies",
+      "xAspNet.Culture",
+    ],
+  ],
+  [
+    "Drupal",
+    [
+      "SESSabc",
+      `sess${D3_H32}`,
+      `xSESS${D3_H32}`,
+      `SESS${D3_H32}x`,
+      `SESS${D3_H31}`,
+      `SESS${D3_H33}`,
+      `sess${D3_H32}`,
+      `SESS${D3_U32}`,
+      `xSSESS${D3_H32}`,
+      `SSESS${D3_H32}x`,
+      `SSESS${D3_H31}`,
+      `SSESS${D3_H33}`,
+      `SESS${D3_H32.slice(0, 31)}g`,
+    ],
+  ],
+  [
+    "Laravel",
+    [
+      "remember_me_x",
+      `xremember_web_${D3_H40}`,
+      `remember_web_${D3_H40}x`,
+      `remember_web_${D3_H39}`,
+      `remember_web_${D3_H41}`,
+      `REMEMBER_web_${D3_H40}`,
+      `remember_web_${D3_U40}`,
+      `remember_web_${D3_H40.slice(0, 39)}g`,
+    ],
+  ],
+  [
+    "WordPress",
+    [
+      "wordpress_test_cookie",
+      `xwordpress_${D3_H32}`,
+      `wordpress_${D3_H32}x`,
+      `wordpress_${D3_H31}`,
+      `wordpress_${D3_H33}`,
+      `Wordpress_${D3_H32}`,
+      `wordpress_${D3_U32}`,
+      `xwordpress_sec_${D3_H32}`,
+      `wordpress_sec_${D3_H32}x`,
+      `wordpress_sec_${D3_H31}`,
+      `wordpress_sec_${D3_H33}`,
+      `wordpress_rec_${D3_H32}x`,
+      `wordpress_${D3_H32.slice(0, 31)}g`,
+    ],
+  ],
+  [
+    "Keycloak",
+    [
+      "keycloak_identity",
+      "xKEYCLOAK_IDENTITY",
+      "KEYCLOAK_IDENTITY_X",
+      "KEYCLOAK_IDENTITY_LEGACY_X",
+      "xKEYCLOAK_REMEMBER_ME",
+      "KEYCLOAK_REMEMBER_ME_X",
+      "KEYCLOAK_identity",
+    ],
+  ],
+  [
+    "OpenCart",
+    ["xOCSESSID", "OCSESSIDx", "ocsessid", "OCSESSID2"],
+  ],
+  [
+    "PrestaShop",
+    [
+      `xPrestaShop-${D3_H32}`,
+      `PrestaShop-${D3_H32}x`,
+      `PrestaShop-${D3_H31}`,
+      `PrestaShop-${D3_H33}`,
+      `prestashop-${D3_H32}`,
+      "PrestaShop-x",
+      `PrestaShop-${D3_U32}`,
+      `PrestaShop-${D3_H32.slice(0, 31)}g`,
+    ],
+  ],
+  [
+    "ColdFusion and Lucee",
+    [
+      "XCFID",
+      "xCFID",
+      "CFIDX",
+      "Cfid",
+      "xCFTOKEN",
+      "CFTOKENX",
+      "Cftoken",
+      "CFid",
+      "CFtoken",
+      "cfidx",
+      "cftokenx",
+    ],
+  ],
+  [
+    "AWS load balancer",
+    [
+      "xAWSELBAuthSessionCookie",
+      "AWSELBAuthSessionCookieX",
+      "AWSELBAuthSessionCookie-x",
+      "awselbauthsessioncookie",
+      "AWSELBAuthSessionCookie-1-2",
+      "AWSELBAuthSessionCookie--1",
+    ],
+  ],
+  [
+    "Cognito",
+    [
+      "xCognitoIdentityServiceProvider.abc123",
+      "cognitoIdentityServiceProvider.abc123",
+      "CognitoIdentityServiceProvider",
+      "CognitoIdentityServiceProviderX.abc123",
+    ],
+  ],
+  [
+    "Auth0",
+    [
+      "xauth0.is.authenticated",
+      "auth0.is.authenticatedx",
+      "AUTH0.is.authenticated",
+      "auth0.my-tenant.is.authenticated",
+      "auth0.a.b.is.authenticated",
+      "auth0..is.authenticated",
+      "auth0xis.authenticated",
+      "auth0.isxauthenticated",
+      "auth0xAb7.is.authenticated",
+      "auth0.Ab7xis.authenticated",
+    ],
+  ],
+  [
+    "keep out and other near misses",
+    [
+      "CAKEPHP",
+      "xf_user",
+      "bb_sessionhash",
+      "frontend",
+      "at-main",
+      "author-name",
+      "tokenizer",
+      "residence",
+    ],
+  ],
+];
+
+test("step 3d part A and B names are necessary patterns with the right descriptions", () => {
+  for (const name of STEP3D_PART_A_NAMES) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, "necessary", name);
+    assert.equal(info.source, "pattern", name);
+    assert.equal(info.inferred, true, name);
+    assert.equal(
+      info.desc,
+      "Likely a session or authentication cookie.",
+      name
+    );
+  }
+  for (const name of STEP3D_PART_B_NAMES) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, "necessary", name);
+    assert.equal(info.source, "pattern", name);
+    assert.equal(info.inferred, true, name);
+    assert.equal(info.owner, null, name);
+    assert.equal(
+      info.desc,
+      "Set by software this site uses. It may keep you signed in.",
+      name
+    );
+  }
+});
+
+test("step 3d security tokens keep their own text", () => {
+  for (const name of [
+    "XSRF-TOKEN",
+    "csrf-token",
+    "csrf_token",
+    "csrfToken",
+    "session-nonce",
+  ]) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, "necessary", name);
+    assert.equal(info.source, "pattern", name);
+    assert.equal(info.desc, "Security token (CSRF/XSRF protection).", name);
+  }
+  const sessionId = classify(cookie("session-id", ".example.com"));
+  assert.equal(sessionId.category, "necessary");
+  assert.equal(sessionId.source, "pattern");
+  assert.equal(sessionId.desc, "Likely a session or authentication cookie.");
+});
+
+test("step 3d near misses stay unknown for every rule", () => {
+  for (const [rule, names] of STEP3D_NEAR_MISSES_BY_RULE) {
+    for (const name of names) {
+      const info = classify(cookie(name, ".example.com"));
+      assert.equal(info.category, "unknown", `${rule}: ${name}`);
+      assert.equal(info.source, "unknown", `${rule}: ${name}`);
+      assert.equal(info.inferred, false, `${rule}: ${name}`);
+    }
+  }
+});
+
+test("step 3d worker keeps every part A and B name by default and after a confirmed Refuse of every category", async () => {
+  const accepted = [...STEP3D_PART_A_NAMES, ...STEP3D_PART_B_NAMES];
+
+  reset();
+  for (const name of accepted) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, "necessary", name);
+    const c = cookie(name, ".example.com");
+    mock.cookies.push(c);
+    await fireChanged(c);
+  }
+  assert.equal(mock.removeAttempts.length, 0);
+  assert.deepEqual(mock.removed, []);
+  assert.equal(mock.cookies.length, accepted.length);
+
+  const categories = [
+    "necessary",
+    "functional",
+    "analytics",
+    "advertising",
+    "social",
+    "unknown",
+  ];
+  const refuseAll = Object.fromEntries(categories.map((c) => [c, "refuse"]));
+  const ackAll = Object.fromEntries(categories.map((c) => [c, true]));
+  for (const name of accepted) {
+    reset();
+    mock.store.policy = { ...refuseAll };
+    mock.store.policyAcks = { ...ackAll };
+    mock.store.sites = { "example.com": { ...refuseAll } };
+    mock.store.siteAcks = { "example.com": { ...ackAll } };
+    const c = cookie(name, ".example.com");
+    mock.cookies = [c];
+    await fireChanged(c);
+    assert.equal(mock.removeAttempts.length, 0, name);
+    assert.deepEqual(mock.removed, [], name);
+    assert.equal(mock.cookies.length, 1, name);
+  }
+});
+
+test("step 3d names protected before stay protected", () => {
+  const protectedBefore = [
+    "OptanonConsent",
+    "OptanonAlertBoxClosed",
+    "CookieConsent",
+    "usercentrics",
+    "didomi_token",
+    "euconsent_v2",
+    "notice_behavior",
+    "cookieyes_consent",
+    "__cmpconsent",
+    "osano_consentmanager",
+    "CookieInformationConsent",
+    "consentUUID",
+    "cp_consent",
+    "__Host-segment_session",
+    "__Secure-1PSID",
+    "connect.sid",
+    "JSESSIONID",
+    "ASP.NET_SessionId",
+    "MoodleSession",
+    "remember_me",
+    "woocommerce_items_in_cart",
+    "sessionid",
+    "PHPSESSID",
+    "foo_session",
+    "_session",
+    "session_foo",
+    "foo_sess",
+    "sess_foo",
+    "foo_sid",
+    "sid_foo",
+    "foo_auth",
+    "auth_foo",
+    "foo_token",
+    "token_foo",
+    "foo_login",
+    "login_foo",
+    "foo_jwt",
+    "jwt_foo",
+    "csrftoken",
+    "csrf_token",
+    "xsrf_token",
+    "foo_nonce",
+    "nonce",
+    "wordpress_logged_in_abc123",
+    "_pinterest_sess",
+    ...STEP3C_LOGIN_NAMES,
+    "sessKey",
+    "authKey",
+    "loginKey",
+    "v2SessionID",
+    "myAppToken",
+    "SessionId",
+  ];
+  for (const name of protectedBefore) {
+    const info = classify(cookie(name, ".example.com"));
+    assert.equal(info.category, "necessary", name);
+  }
+});
+
+test("step 3d known trackers in the existing tests keep their category", () => {
+  const trackers = [
+    ...STEP3C_TRACKERS.map(([name, category]) => [name, ".example.com", category]),
+    ["_ga", ".example.com", "analytics"],
+    ["_gid", ".example.com", "analytics"],
+    ["_gat", ".example.com", "analytics"],
+    ["__utma", ".example.com", "analytics"],
+    ["_gcl_au", ".example.com", "advertising"],
+    ["_fbp", ".example.com", "advertising"],
+    ["_clck", ".example.com", "analytics"],
+    ["_clsk", ".example.com", "analytics"],
+    ["MUID", ".example.com", "advertising"],
+    ["UserMatchHistory", ".example.com", "advertising"],
+    ["AnalyticsSyncHistory", ".example.com", "advertising"],
+    ["_ttp", ".example.com", "advertising"],
+    ["ttwid", ".example.com", "advertising"],
+    ["__qca", ".example.com", "advertising"],
+    ["vuid", ".example.com", "analytics"],
+    ["_hjid", ".example.com", "analytics"],
+    ["VISITOR_INFO1_LIVE", ".example.com", "social"],
+    ["guest_id", ".example.com", "social"],
+    ["_ga_AB12CD34EF", ".example.com", "analytics"],
+    ["_gac_UA-123-45", ".example.com", "advertising"],
+    ["_gac_gb_UA-123-45", ".example.com", "advertising"],
+    ["_gcl_aw", ".example.com", "advertising"],
+    ["_gcl_dc", ".example.com", "advertising"],
+    ["_gcl_gb", ".example.com", "advertising"],
+    ["_gcl_gf", ".example.com", "advertising"],
+    ["_gcl_gs", ".example.com", "advertising"],
+    ["_gcl_ha", ".example.com", "advertising"],
+    ["_hjSession_1", ".example.com", "analytics"],
+    ["_hjSessionUser_12", ".example.com", "analytics"],
+    ["_uetsid", ".example.com", "advertising"],
+    ["_uetvid", ".example.com", "advertising"],
+    ["_uetmsclkid", ".example.com", "advertising"],
+    ["_pk_id.1.91db", ".example.com", "analytics"],
+    ["_pk_ses.12.abcd", ".example.com", "analytics"],
+    ["_pk_ref.7.0f0f", ".example.com", "analytics"],
+    ["_pk_cvar.3.ffff", ".example.com", "analytics"],
+    ["_pk_hsr.99.1234", ".example.com", "analytics"],
+    ["mp_0123456789abcdef0123456789abcdef_mixpanel", ".example.com", "analytics"],
+    ["AMP_0123456789", ".example.com", "analytics"],
+    ["amplitude_id_0123456789abcdef0123456789abcdef.example.com", ".example.com", "analytics"],
+    ["_pin_unauth", ".example.com", "social"],
+    ["_pinterest_ct_rt", ".example.com", "social"],
+    ["_pinterest_ct_ua", ".example.com", "social"],
+    ["li_sugr", ".linkedin.com", "advertising"],
+    ["li_fat_id", ".example.com", "advertising"],
+  ];
+  for (const [name, domain, category] of trackers) {
+    const info = classify(cookie(name, domain));
+    assert.equal(info.category, category, `${name}@${domain}`);
+  }
+});

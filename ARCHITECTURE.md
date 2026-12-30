@@ -88,9 +88,13 @@ Turns a raw cookie into a human explanation. It exports:
   2. **`KNOWN`** — exact cookie-name table (e.g. `_ga` → Google Analytics,
      `OptanonConsent` → OneTrust consent), using own properties only. Returns
      category + owner + description.
-  3. **Protected name rules** — consent tools, security prefixes, session,
-     login (including camel-case login/session/token names) and CSRF names,
-     kept as necessary before vendor or loose guesses.
+  3. **Protected name rules** — consent tools, security prefixes, session
+     and login names (including camel-case login/session/token names, the
+     `.`, `:`, `-` and `_` separator rule, and framework cookies such as
+     `.ASPXAUTH`, `.AspNetCore.*`, Drupal `SESS…`, Laravel `remember_…`,
+     WordPress, Keycloak, OpenCart, PrestaShop, ColdFusion/Lucee, AWS load
+     balancer, Cognito and Auth0), and CSRF names, kept as necessary before
+     vendor or loose guesses.
   4. **Vendor rules** — confirmed case-sensitive whole-name patterns with
      narrow limits (Google Analytics/Ads including `__gads`, `__gpi`,
      `__utmb`, `__utmc`, `__utmt`, `__utmv`, `__utmz` and the
