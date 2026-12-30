@@ -18,6 +18,8 @@ export const mock = {
   setImpl: null,
   tabsQuery: null,
   tabsQueryCalls: [],
+  tabsGet: null,
+  tabsGetCalls: [],
   storageGetCalls: [],
   cookieGetAllCalls: [],
   getAllCookieStoresImpl: null,
@@ -72,6 +74,8 @@ export function reset() {
   mock.setImpl = null;
   mock.tabsQuery = null;
   mock.tabsQueryCalls = [];
+  mock.tabsGet = null;
+  mock.tabsGetCalls = [];
   mock.storageGetCalls = [];
   mock.cookieGetAllCalls = [];
   mock.getAllCookieStoresImpl = null;
@@ -170,10 +174,28 @@ const api = {
       mock.tabsQueryCalls.push(args);
       if (!mock.tabsQuery) {
         return Promise.resolve([
-          { id: 1, url: "https://www.example.com/", incognito: false },
+          {
+            id: 1,
+            url: "https://www.example.com/",
+            incognito: false,
+            active: true,
+          },
         ]);
       }
       return Promise.resolve(mock.tabsQuery(...args));
+    },
+    get: (tabId) => {
+      mock.tabsGetCalls.push(tabId);
+      if (!mock.tabsGet) {
+        if (tabId !== 1) return Promise.resolve(undefined);
+        return Promise.resolve({
+          id: 1,
+          url: "https://www.example.com/",
+          incognito: false,
+          active: true,
+        });
+      }
+      return Promise.resolve(mock.tabsGet(tabId));
     },
   },
 };

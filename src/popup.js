@@ -1,9 +1,9 @@
 import browser from "./browser.js";
 import { CATEGORIES, classify } from "./cookie-db.js";
 import { describeCookie } from "./ai.js";
+import { ownFields, pageOf, storeOf } from "./page.js";
 import {
   getState,
-  setSitePolicy,
   setAutoReject,
   decide,
   choiceFor,
@@ -144,7 +144,7 @@ function keptNoteText(reason, count) {
   }.`;
 }
 
-function render(host, storeId, state, groups) {
+function render(host, storeId, state, groups, page) {
   $site.textContent = host;
   updateSiteNote(host);
   $content.innerHTML = "";
@@ -197,8 +197,8 @@ function render(host, storeId, state, groups) {
         );
         btn.setAttribute("data-decision", choice);
         btn.addEventListener("click", () => {
-          if (choice === "allow") onAllow(hostPlace, cat);
-          else onRefuseClick(section, hostPlace, cat);
+          if (choice === "allow") onAllow(section, page, cat);
+          else onRefuseClick(section, page, cat);
         });
         toggle.appendChild(btn);
       }
@@ -241,7 +241,72 @@ function render(host, storeId, state, groups) {
   }
 }
 
-function showWarning(section, place, category) {
+const SAVE_ERROR_TEXT = "Could not save your choice. Try again.";
+const CHECK_SAVED_TEXT =
+  "Could not check if your choice was saved. Open Cookie Cutter again.";
+const PAGE_CHANGED_SAVE_TEXT = "The page changed. Open Cookie Cutter again.";
+const PAGE_CHANGED_SWEEP_TEXT =
+  "Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open Cookie Cutter again.";
+
+async function sendChoose(page, category, decision, acknowledge) {
+  try {
+    return await browser.runtime.sendMessage({
+      type: "choose",
+      tabId: page.tabId,
+      storeId: page.storeId,
+      scheme: page.scheme,
+      host: page.host,
+      category,
+      decision,
+      acknowledge: acknowledge === true,
+    });
+  } catch {
+    return null;
+  }
+}
+
+function showHint(text) {
+  $content.innerHTML = `<p class="hint">${text}</p>`;
+  $site.textContent = "—";
+}
+
+function showPageChanged(text) {
+  showHint(text);
+  updateSiteNote(null);
+}
+
+async function saveChoice(section, page, category, decision, acknowledge) {
+  const res = ownFields(
+    await sendChoose(page, category, decision, acknowledge)
+  );
+  if (res.error === "page-changed") {
+    showPageChanged(PAGE_CHANGED_SAVE_TEXT);
+    return "stop";
+  }
+  if (
+    res.ok === true &&
+    res.error === undefined &&
+    res.needsWarning === undefined
+  ) {
+    return "ok";
+  }
+  if (
+    res.ok === false &&
+    res.needsWarning === true &&
+    res.error === undefined
+  ) {
+    showWarning(section, page, category);
+    return "stop";
+  }
+  if (res.ok === false && res.needsWarning === undefined) {
+    setStatus(SAVE_ERROR_TEXT);
+    return "stop";
+  }
+  setStatus(CHECK_SAVED_TEXT);
+  return "stop";
+}
+
+function showWarning(section, page, category) {
   if (section.querySelector(".warning")) return;
   const warning = makeElement("div", "warning");
   warning.appendChild(makeElement("p", "warning-text", warningText(category)));
@@ -250,21 +315,10 @@ function showWarning(section, place, category) {
   const confirm = makeElement("button", "confirm-refuse", "Refuse anyway");
   confirm.setAttribute("type", "button");
   confirm.addEventListener("click", async () => {
-    let res;
-    try {
-      res = await setSitePolicy(place, category, "refuse", {
-        acknowledge: true,
-      });
-    } catch {
-      setStatus("Could not save your choice. Try again.");
-      return;
-    }
-    if (!res?.ok) {
-      setStatus("Could not save your choice. Try again.");
-      return;
-    }
-    await sweepAndReport(place, category);
-    await refresh();
+    const saved = await saveChoice(section, page, category, "refuse", true);
+    if (saved !== "ok") return;
+    const swept = await sweepAndReport(page, category);
+    if (swept !== "stop") await refresh();
   });
 
   const cancel = makeElement("button", "cancel-refuse", "Cancel");
@@ -279,17 +333,23 @@ function showWarning(section, place, category) {
   section.appendChild(warning);
 }
 
-async function sweepAndReport(place, category) {
+async function sweepAndReport(page, category) {
   let res;
   try {
     res = await browser.runtime.sendMessage({
       type: "sweep",
-      storeId: place.storeId,
-      host: place.host,
+      tabId: page.tabId,
+      storeId: page.storeId,
+      scheme: page.scheme,
+      host: page.host,
       category,
     });
   } catch {
     res = null;
+  }
+  if (res && typeof res === "object" && res.pageChanged === true) {
+    showPageChanged(PAGE_CHANGED_SWEEP_TEXT);
+    return "stop";
   }
   if (res?.error) {
     if (res.removed > 0) {
@@ -297,51 +357,30 @@ async function sweepAndReport(place, category) {
     } else {
       setStatus("Could not check the cookies. Try again.");
     }
-    return;
+    return "ok";
   }
   if (!res) {
     setStatus("Could not check the cookies. Try again.");
-    return;
+    return "ok";
   }
   if (res.removed) setStatus(`Removed ${res.removed} cookie(s).`);
   else if (res.failed) setStatus(`Could not remove ${res.failed} cookie(s).`);
   else setStatus("Nothing to remove now.");
+  return "ok";
 }
 
-async function onAllow(place, category) {
-  let res;
-  try {
-    res = await setSitePolicy(place, category, "allow");
-  } catch {
-    setStatus("Could not save your choice. Try again.");
-    return;
-  }
-  if (!res?.ok) {
-    setStatus("Could not save your choice. Try again.");
-    return;
-  }
+async function onAllow(section, page, category) {
+  const saved = await saveChoice(section, page, category, "allow", false);
+  if (saved !== "ok") return;
   setStatus("Allowed.");
   await refresh();
 }
 
-async function onRefuseClick(section, place, category) {
-  let res;
-  try {
-    res = await setSitePolicy(place, category, "refuse");
-  } catch {
-    setStatus("Could not save your choice. Try again.");
-    return;
-  }
-  if (res?.needsWarning) {
-    showWarning(section, place, category);
-    return;
-  }
-  if (!res?.ok) {
-    setStatus("Could not save your choice. Try again.");
-    return;
-  }
-  await sweepAndReport(place, category);
-  await refresh();
+async function onRefuseClick(section, page, category) {
+  const saved = await saveChoice(section, page, category, "refuse", false);
+  if (saved !== "ok") return;
+  const swept = await sweepAndReport(page, category);
+  if (swept !== "stop") await refresh();
 }
 
 async function refresh() {
@@ -351,61 +390,35 @@ async function refresh() {
   try {
     [tab] = await browser.tabs.query({ active: true, currentWindow: true });
   } catch {
-    $content.innerHTML = `<p class="hint">Could not check the cookies. Try again.</p>`;
-    $site.textContent = "—";
+    showHint("Could not check the cookies. Try again.");
     return;
   }
   if (!tab) {
-    $content.innerHTML = `<p class="hint">Could not check the cookies. Try again.</p>`;
-    $site.textContent = "—";
+    showHint("Could not check the cookies. Try again.");
     return;
   }
   if (tab.incognito !== false) {
-    $content.innerHTML = `<p class="hint">Cookie Cutter does not work in private windows yet.</p>`;
-    $site.textContent = "—";
+    showHint("Cookie Cutter does not work in private windows yet.");
     return;
   }
-  let host = null;
-  const rawUrl = typeof tab.url === "string" ? tab.url : "";
-  if (rawUrl) {
-    try {
-      const url = new URL(rawUrl);
-      if (url.protocol === "http:" || url.protocol === "https:") {
-        host = url.hostname;
-      }
-    } catch {
-      host = null;
-    }
-  }
-  if (!host) {
-    $content.innerHTML = `<p class="hint">Open a normal web page to inspect its cookies.</p>`;
-    $site.textContent = "—";
+  const page = pageOf(tab);
+  if (!page) {
+    showHint("Open a normal web page to inspect its cookies.");
     return;
   }
   let stores;
   try {
     stores = await browser.cookies.getAllCookieStores();
   } catch {
-    $content.innerHTML = `<p class="hint">Could not check the cookies. Try again.</p>`;
-    $site.textContent = "—";
+    showHint("Could not check the cookies. Try again.");
     return;
   }
-  const matching = Array.isArray(stores)
-    ? stores.filter(
-        (store) =>
-          store && Array.isArray(store.tabIds) && store.tabIds.includes(tab.id)
-      )
-    : [];
-  if (
-    matching.length !== 1 ||
-    typeof matching[0].id !== "string" ||
-    !matching[0].id
-  ) {
-    $content.innerHTML = `<p class="hint">Could not check the cookies. Try again.</p>`;
-    $site.textContent = "—";
+  const storeId = storeOf(stores, page.tabId);
+  if (storeId === null) {
+    showHint("Could not check the cookies. Try again.");
     return;
   }
-  const storeId = matching[0].id;
+  const host = page.host;
   $site.textContent = host;
   let state;
   let cookies;
@@ -426,7 +439,12 @@ async function refresh() {
     return;
   }
   const groups = await enrichUnknown(groupByCategory(cookies));
-  render(host, storeId, state, groups);
+  render(host, storeId, state, groups, {
+    tabId: page.tabId,
+    storeId,
+    scheme: page.scheme,
+    host,
+  });
 }
 
 refresh();

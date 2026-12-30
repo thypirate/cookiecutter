@@ -180,8 +180,22 @@ The single source of truth, persisted in `chrome.storage.local`.
   it stays. A `domain` (company guess) always stays. A default Refuse never
   deletes a guess or unknown cookie.
 
+### `src/page.js` — shared page helpers
+The worker and the popup use the same three pure functions:
+- **`pageOf(tab)`** returns `{ tabId, scheme, host }` for a tab with an integer
+  `id` and a valid HTTP(S) address; otherwise `null`. `scheme` is `"http"` or
+  `"https"` and `host` is the URL's hostname.
+- **`storeOf(stores, tabId)`** returns the id of the one cookie store that lists
+  the tab. It returns `null` for none, several, or an id that is not a
+  non-empty string.
+- **`ownFields(value)`** returns a new object without a prototype that holds
+  only the value's own fields. An array or anything that is not an object
+  returns an empty object. The worker passes the message and sender through it
+  first, and the popup passes the answer to `choose` through it.
+
 ### `src/background.js` — the engine (service worker)
-One job: **clean up refused cookies and apply confirmed sweeps.**
+One job: **clean up refused cookies, check the page, save choices and apply
+confirmed sweeps.**
 ```js
 browser.cookies.onChanged.addListener(({ cookie, removed, cause }) => { ... });
 ```
@@ -190,22 +204,48 @@ When a cookie is freshly set, it `classify()`s it, reads `getState()` and calls
 `delete` result calls `cookies.remove()`. Removal events, non-explicit causes
 and a missing store are ignored.
 
-The popup sends `{ type: "sweep", storeId, host, category }`. The worker accepts
-it only when `sender.id` is this extension and `sender.url` without query or
-hash equals `runtime.getURL("src/popup.html")` (a sender with a tab is fine),
-with a known non-Necessary category. It answers zero counts and reads no cookies
-if the store or host is unusable, or if the host's own key
-(`siteKeys(host)[0]`) is not explicitly refused by a site or global choice. It
-reads `getAll({ storeId })` and keeps only cookies in that store that `covers`
-accepts. It classifies each cookie again in the worker, touches only that
-category, and decides each cookie with its own key. A default Refuse never
-deletes anything in a sweep. Before each removal it rereads the choices; it
-stops if the host's own key is no longer an explicit Refuse, and otherwise
-re-decides that cookie with its own key. It returns `{ removed, kept, failed }`;
-a removal counts only when `cookies.remove` returns details, while null or a
-thrown call counts as failed. If reading the state or cookies fails, the answer
-carries `error: true` with the counts so far. It always answers the popup.
-Error logging is omitted. Forged extra fields, such as a key list, are ignored.
+The popup only asks. The message listener passes both the message and the
+sender through `ownFields` first and uses only the results. The worker accepts
+messages only when `sender.id` is this extension and `sender.url` without query
+or hash equals `runtime.getURL("src/popup.html")` (a sender with a tab is
+fine).
+
+- **Page check.** Before each save and each sweep the worker runs the same
+  check. It reads `getAllCookieStores()` first and `tabs.get(tabId)` last, so the
+  tab is fresh. The answer is **changed** if the tab id is not an integer, the
+  tab is gone, `active` is not `true`, `incognito` is not `false`, `pageOf`
+  returns `null`, the scheme or host differs from the message, or `storeOf` is
+  not the message's store. If the store lookup throws, the answer is **error**.
+  Another path, query or port on the same scheme and host is not a change.
+  No extra permission is needed: host access already shows the address.
+- **Save.** Message: `{ type: "choose", tabId, storeId, scheme, host, category,
+  decision, acknowledge }`. A wrong sender gets `{ ok: false, error:
+  "not-allowed" }` with no read. A changed page gets `{ ok: false, error:
+  "page-changed" }`; a store error or a thrown save gets `{ ok: false, error:
+  "error" }`. Otherwise the worker calls `setSitePolicy({ storeId, host },
+  category, decision, { acknowledge: msg.acknowledge === true })` and returns
+  its result. The worker derives the keys and ignores extra fields such as a
+  key list.
+- **Sweep.** Message: `{ type: "sweep", tabId, storeId, scheme, host, category }`.
+  The async sweep runs the sender check inside the function, so a thrown check
+  answers with the error result. After the sender check, the worker keeps its
+  store, host and category checks
+  first: an unusable store or host, or an unknown or Necessary category,
+  answers zero counts. Then it runs the page check and reads no choice or
+  cookie before it. A changed page answers zero counts plus `pageChanged: true`;
+  an error answers `{ removed: 0, kept: 0, failed: 0, error: true }`. Then it
+  answers zero counts and reads no cookies if the host's own key
+  (`siteKeys(host)[0]`) is not explicitly refused by a site or global choice. It
+  reads `getAll({ storeId })` and keeps only cookies in that store that `covers`
+  accepts. It classifies each cookie again in the worker, touches only that
+  category, and decides each cookie with its own key. A default Refuse never
+  deletes anything in a sweep. Before each removal it rereads the choices; it
+  stops if the host's own key is no longer an explicit Refuse, and otherwise
+  re-decides that cookie with its own key. It returns `{ removed, kept, failed }`;
+  a removal counts only when `cookies.remove` returns details, while null or a
+  thrown call counts as failed. If reading the state or cookies fails, the answer
+  carries `error: true` with the counts so far. It always answers the popup.
+  Error logging is omitted. Forged extra fields are ignored.
 
 
 ### `src/content.js` — auto-reject cookie banners
@@ -263,8 +303,9 @@ What you see when you click the toolbar icon.
    `incognito` is not exactly `false`, show “Cookie Cutter does not work in
    private windows yet.”, read no cookies, save nothing and leave the
    auto-reject box disabled.
-2. Check the URL is HTTP(S) and take its full host. Load `getAllCookieStores()`
-   and require exactly one store to list the tab ID; otherwise show “Could not
+2. Use `pageOf(tab)` to require an HTTP(S) URL and take its full host and
+   scheme. Load `getAllCookieStores()` and use `storeOf(stores, tab.id)` to
+   require exactly one store to list the tab ID; otherwise show “Could not
    check the cookies. Try again.”
 3. Load `getState()`, set the "Auto-reject website cookie banners" checkbox.
    Call `cookies.getAll({ storeId })` and keep cookies in that store that
@@ -283,21 +324,43 @@ What you see when you click the toolbar icon.
    are not sure what they are.” It counts only cookies whose own choice is
    Refuse. New UI is built with `createElement` and `textContent`.
 
-Clicking Allow saves a per-site Allow via `setSitePolicy()` for the host and
-removes any saved acknowledgement. Clicking Refuse calls `setSitePolicy()`; if
-the shared rule needs a warning, an inline warning appears inside the category
-with **Refuse anyway** and **Cancel**. Unidentified uses its own warning text;
-other categories use the guess warning. Cancel writes and sends nothing. Refuse
-anyway saves the choice with `{ acknowledge: true }` and sends
-`{ type: "sweep", storeId, host, category }` for that category only, then
-refreshes.
+The popup no longer imports `setSitePolicy`. It keeps the page of the list it
+shows (`tabId`, `storeId`, `scheme`, `host`) and sends exactly that with every
+click, including **Refuse anyway**. It never reads the tab again for a click.
+Clicking Allow sends `{ type: "choose", tabId, storeId, scheme, host, category,
+decision: "allow", acknowledge: false }`; the worker saves a per-site
+Allow and removes any saved acknowledgement. Clicking Refuse sends the same
+message with `decision: "refuse"` and `acknowledge: false`. If the shared rule
+needs a warning, an inline warning appears inside the category with **Refuse
+anyway** and **Cancel**. Unidentified uses its own warning text; other
+categories use the guess warning. Cancel writes and sends nothing. Refuse anyway
+sends the choose message with `{ acknowledge: true }`; only after `ok: true`
+does the popup send `{ type: "sweep", tabId, storeId, scheme, host, category }`
+for that category only, then refresh.
+
+The answer to `choose` is passed through `ownFields` first. A field counts as
+present when it is not `undefined`. The popup checks the answer in this order:
+- `error` is `"page-changed"`: replace the list with the hint “The page changed.
+  Open Cookie Cutter again.”, set the label to “—”, remove the shared-cookie
+  note, send no sweep, and do not refresh.
+- `ok` is `true`, no `error`, and no `needsWarning`: saved. Only this answer
+  shows “Allowed.” or sends a sweep.
+- `ok` is `false`, `needsWarning` is `true`, and no `error`: show the warning.
+- `ok` is `false` and no `needsWarning`: “Could not save your choice. Try again.”
+- Everything else, including `{}`, no answer, a rejected message or an unclear
+  or mixed answer: “Could not check if your choice was saved. Open Cookie
+  Cutter again.” No sweep.
+- `pageChanged` on a sweep: replace the list with the hint “Your choice is
+  saved. The page changed, so the cookies already there were not cleaned up.
+  Open Cookie Cutter again.”, set the label to “—”, remove the shared-cookie
+  note, and do not refresh.
+
 The status says “Nothing to remove now.” only when nothing was removed and
 nothing failed. If a removal failed and none worked, it says “Could not remove
 N cookie(s).” If a sweep
 answer carries `error: true`, the status says “Could not check the cookies. Try
 again.” when nothing was removed, or “Removed N cookie(s). Could not check the
-rest.” when some were; no reply uses the first text. A failed choice save says
-“Could not save your choice. Try again.” and sends no sweep. `refresh()` never
+rest.” when some were; no reply uses the first text. `refresh()` never
 writes the status line, so those results stay; when the tab, state or cookies
 cannot be read it shows “Could not check the cookies. Try again.” as a content
 hint instead. The footer explains that recognised cookies are deleted when

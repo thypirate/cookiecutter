@@ -1,7 +1,9 @@
 // Enforcement worker: whenever a cookie is set, decide whether the shared
-// policy says to keep it or remove it, and sweep only when the popup asks.
+// policy says to keep it or remove it. The popup only asks: the worker checks
+// the sender and the open page before it saves a choice or sweeps.
 import browser from "./browser.js";
 import { classify } from "./cookie-db.js";
+import { ownFields, pageOf, storeOf } from "./page.js";
 import {
   choiceFor,
   cookieKey,
@@ -9,6 +11,7 @@ import {
   decide,
   getState,
   isKnownCategory,
+  setSitePolicy,
   siteKeys,
 } from "./storage.js";
 
@@ -49,6 +52,35 @@ async function removeCookie(cookie) {
   }
 }
 
+// Read the stores first and the tab last, so the tab is fresh when it is
+// compared with the page the popup showed.
+async function checkPage(msg) {
+  if (!Number.isInteger(msg.tabId)) return "changed";
+  let stores;
+  try {
+    stores = await browser.cookies.getAllCookieStores();
+  } catch {
+    return "error";
+  }
+  let tab;
+  try {
+    tab = await browser.tabs.get(msg.tabId);
+  } catch {
+    return "changed";
+  }
+  if (!tab) return "changed";
+  if (tab.active !== true) return "changed";
+  if (tab.incognito !== false) return "changed";
+  const page = pageOf(tab);
+  if (!page) return "changed";
+  if (page.tabId !== msg.tabId) return "changed";
+  if (page.scheme !== msg.scheme || page.host !== msg.host) return "changed";
+  const storeId = storeOf(stores, page.tabId);
+  if (storeId === null) return "changed";
+  if (storeId !== msg.storeId) return "changed";
+  return "ok";
+}
+
 browser.cookies.onChanged.addListener(async ({ cookie, removed, cause }) => {
   // Only act when a cookie is freshly written. Ignore removal events and
   // non-explicit causes to avoid loops.
@@ -70,13 +102,37 @@ browser.cookies.onChanged.addListener(async ({ cookie, removed, cause }) => {
   }
 });
 
-async function sweep(storeId, host, category) {
+async function handleChoose(msg, sender) {
+  if (!isPopupSender(sender)) {
+    return { ok: false, error: "not-allowed" };
+  }
+  const page = await checkPage(msg);
+  if (page === "error") return { ok: false, error: "error" };
+  if (page !== "ok") return { ok: false, error: "page-changed" };
+  try {
+    return await setSitePolicy(
+      { storeId: msg.storeId, host: msg.host },
+      msg.category,
+      msg.decision,
+      { acknowledge: msg.acknowledge === true }
+    );
+  } catch {
+    return { ok: false, error: "error" };
+  }
+}
+
+async function sweep(msg, sender) {
+  if (!isPopupSender(sender)) return zeroResult();
+  const { storeId, host, category } = msg;
   if (typeof storeId !== "string" || !storeId) return zeroResult();
   const keys = siteKeys(host);
   if (keys.length === 0) return zeroResult();
   if (!isKnownCategory(category) || category === "necessary") {
     return zeroResult();
   }
+  const page = await checkPage(msg);
+  if (page === "error") return errorResult();
+  if (page !== "ok") return { ...zeroResult(), pageChanged: true };
 
   const ownPlace = { storeId, key: keys[0] };
   const isExplicitRefuse = (currentState) => {
@@ -145,12 +201,17 @@ async function sweep(storeId, host, category) {
 }
 
 browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.type !== "sweep") return;
-  if (!isPopupSender(sender)) {
-    sendResponse(zeroResult());
-    return;
+  const message = ownFields(msg);
+  const safeSender = ownFields(sender);
+  if (!message.type) return;
+  if (message.type === "choose") {
+    handleChoose(message, safeSender)
+      .then((result) => sendResponse(result))
+      .catch(() => sendResponse({ ok: false, error: "error" }));
+    return true; // keep the channel open for the async response
   }
-  sweep(msg.storeId, msg.host, msg.category)
+  if (message.type !== "sweep") return;
+  sweep(message, safeSender)
     .then((result) => sendResponse(result))
     .catch(() => sendResponse(errorResult()));
   return true; // keep the channel open for the async response

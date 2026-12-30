@@ -2,9 +2,15 @@
 // Uses a small DOM double and the real popup.js against test/helpers.mjs.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mock, reset, cookie as baseCookie } from "./helpers.mjs";
+import {
+  mock,
+  reset,
+  cookie as baseCookie,
+  sendMessage as sendToWorker,
+} from "./helpers.mjs";
 
 const storage = await import("../src/storage.js");
+await import("../src/background.js");
 const POPUP_URL = new URL("../src/popup.js", import.meta.url).href;
 
 let loadCount = 0;
@@ -141,14 +147,18 @@ async function loadPopup({
   reset();
   htmlAssignments = [];
   mock.cookies = cookies;
-  mock.tabsQuery = async () => {
-    const active = { id: tabId, url: tab };
-    if (!omitIncognito) active.incognito = incognito;
-    return [active];
-  };
+  const active = { id: tabId, url: tab };
+  if (!omitIncognito) active.incognito = incognito;
+  mock.tabsQuery = async () => [active];
+  mock.tabsGet = (id) =>
+    id === tabId ? { ...active, active: true } : undefined;
   if (stores !== undefined) {
     mock.getAllCookieStoresImpl = async () => stores;
   }
+  mock.sendMessageImpl = (msg) => {
+    if (msg.type === "choose") return sendToWorker(msg);
+    return { removed: 0, kept: 0, failed: 0 };
+  };
   if (setup) await setup();
   const header = makeNode("header");
   const siteLabel = makeNode("p");
@@ -170,6 +180,13 @@ async function loadPopup({
   await import(`${POPUP_URL}?case=${++loadCount}`);
   await settle();
   return elements;
+}
+
+function routeMessages(sweepReply) {
+  mock.sendMessageImpl = (msg) => {
+    if (msg.type === "choose") return sendToWorker(msg);
+    return sweepReply(msg);
+  };
 }
 
 function siteChoiceStore(host, value, storeId = "0") {
@@ -209,7 +226,6 @@ test("Refuse without an acknowledgement shows the right warning and writes and s
     const section = sectionFor(elements, sectionLabel);
     assert.ok(section, sectionLabel);
     const beforeSets = mock.setCalls.length;
-    const beforeSent = mock.sentMessages.length;
 
     await click(buttonIn(section, "Refuse"));
 
@@ -221,7 +237,13 @@ test("Refuse without an acknowledgement shows the right warning and writes and s
       sectionLabel
     );
     assert.equal(mock.setCalls.length, beforeSets, `${sectionLabel}: no write`);
-    assert.equal(mock.sentMessages.length, beforeSent, `${sectionLabel}: no send`);
+    assert.equal(mock.sentMessages.length, 1, `${sectionLabel}: one choose sent`);
+    assert.equal(mock.sentMessages[0].type, "choose", `${sectionLabel}: choose`);
+    assert.equal(
+      mock.sentMessages.filter((m) => m.type === "sweep").length,
+      0,
+      `${sectionLabel}: no sweep`
+    );
     assert.deepEqual(mock.store, {}, `${sectionLabel}: storage untouched`);
     assert.equal(mock.cookies.length, 1, `${sectionLabel}: cookie untouched`);
   }
@@ -266,7 +288,34 @@ test("Refuse anyway saves with the acknowledgement and sweeps only that category
   const lastSet = mock.setCalls[mock.setCalls.length - 1];
   assert.deepEqual(Object.keys(lastSet).sort(), ["siteChoiceAcks", "siteChoices"]);
   assert.deepEqual(mock.sentMessages, [
-    { type: "sweep", storeId: "0", host: "www.example.com", category: "unknown" },
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "0",
+      scheme: "https",
+      host: "www.example.com",
+      category: "unknown",
+      decision: "refuse",
+      acknowledge: false,
+    },
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "0",
+      scheme: "https",
+      host: "www.example.com",
+      category: "unknown",
+      decision: "refuse",
+      acknowledge: true,
+    },
+    {
+      type: "sweep",
+      tabId: 1,
+      storeId: "0",
+      scheme: "https",
+      host: "www.example.com",
+      category: "unknown",
+    },
   ]);
   assert.equal(elements.status.textContent, "Nothing to remove now.");
 });
@@ -279,7 +328,18 @@ test("Allow sends no sweep", async () => {
   await click(buttonIn(section, "Allow"));
 
   assert.equal(mock.store.siteChoices["0"][".example.com"].analytics, "allow");
-  assert.equal(mock.sentMessages.length, 0);
+  assert.deepEqual(mock.sentMessages, [
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "0",
+      scheme: "https",
+      host: "www.example.com",
+      category: "analytics",
+      decision: "allow",
+      acknowledge: false,
+    },
+  ]);
   assert.equal(elements.status.textContent, "Allowed.");
 });
 
@@ -367,7 +427,7 @@ test("each point 4 error text appears and save failures send no sweep", async ()
     const elements = await loadPopup({
       cookies: [baseCookie("madeUpName", ".example.com")],
       setup: () => {
-        mock.sendMessageImpl = sent;
+        routeMessages(sent);
       },
     });
     const section = sectionFor(elements, "Unidentified");
@@ -416,7 +476,10 @@ test("each point 4 error text appears and save failures send no sweep", async ()
     elements.status.textContent,
     "Could not save your choice. Try again."
   );
-  assert.equal(mock.sentMessages.length, 0);
+  assert.equal(
+    mock.sentMessages.filter((m) => m.type === "sweep").length,
+    0
+  );
 
   elements = await loadPopup({
     cookies: [baseCookie("madeUpName", ".example.com")],
@@ -433,7 +496,10 @@ test("each point 4 error text appears and save failures send no sweep", async ()
     elements.status.textContent,
     "Could not save your choice. Try again."
   );
-  assert.equal(mock.sentMessages.length, 0);
+  assert.equal(
+    mock.sentMessages.filter((m) => m.type === "sweep").length,
+    0
+  );
 });
 
 test("rejected tab query at start shows a content hint, not the normal-page hint", async () => {
@@ -473,7 +539,7 @@ test("rejected tab query after a sweep keeps the sweep status", async () => {
   const elements = await loadPopup({
     cookies: [baseCookie("madeUpName", ".example.com")],
     setup: () => {
-      mock.sendMessageImpl = () => ({ removed: 2, kept: 0, failed: 0 });
+      routeMessages(() => ({ removed: 2, kept: 0, failed: 0 }));
     },
   });
   const section = sectionFor(elements, "Unidentified");
@@ -495,12 +561,12 @@ test("a partial sweep followed by a failed read keeps the count", async () => {
   const elements = await loadPopup({
     cookies: [baseCookie("madeUpName", ".example.com")],
     setup: () => {
-      mock.sendMessageImpl = () => ({
+      routeMessages(() => ({
         removed: 2,
         kept: 0,
         failed: 0,
         error: true,
-      });
+      }));
     },
   });
   const section = sectionFor(elements, "Unidentified");
@@ -527,7 +593,7 @@ test("no reply and a rejected message show the check error", async () => {
     const elements = await loadPopup({
       cookies: [baseCookie("madeUpName", ".example.com")],
       setup: () => {
-        mock.sendMessageImpl = sent;
+        routeMessages(sent);
       },
     });
     const section = sectionFor(elements, "Unidentified");
@@ -700,7 +766,7 @@ test("step 4a1 round 1 group A popup on a final-dot host lists a shared final-do
         hostOnly: false,
         storeId: "0",
       }),
-      baseCookie("_clsk", ".example.com", {
+      baseCookie("_ga", ".example.com", {
         hostOnly: false,
         storeId: "0",
       }),
@@ -830,7 +896,18 @@ test("step 4a1 round 1 group J popup uses the tab's store 8 for every action", a
       { id: "0", tabIds: [2] },
       { id: "8", tabIds: [1] },
     ],
+    setup: async () => {
+      await storage.setSitePolicy(
+        { storeId: "0", host: "www.example.com" },
+        "analytics",
+        "refuse",
+        { acknowledge: true }
+      );
+      mock.setCalls.length = 0;
+    },
   });
+  const store0Choices = JSON.parse(JSON.stringify(mock.store.siteChoices["0"]));
+  const store0Acks = JSON.parse(JSON.stringify(mock.store.siteChoiceAcks["0"]));
   assert.equal(elements["site-label"].textContent, "www.example.com");
   assert.deepEqual(mock.cookieGetAllCalls, [{ storeId: "8" }]);
   let section = sectionFor(elements, "Analytics");
@@ -839,10 +916,21 @@ test("step 4a1 round 1 group J popup uses the tab's store 8 for every action", a
 
   await click(buttonIn(section, "Allow"));
   assert.equal(mock.setCalls.length, 1);
-  assert.deepEqual(Object.keys(mock.setCalls[0].siteChoices), ["8"]);
+  assert.deepEqual(Object.keys(mock.setCalls[0].siteChoices), ["0", "8"]);
   assert.equal(mock.store.siteChoices["8"][".example.com"].analytics, "allow");
-  assert.equal(mock.store.siteChoices["0"], undefined);
-  assert.deepEqual(mock.sentMessages, []);
+  assert.deepEqual(mock.store.siteChoices["0"], store0Choices);
+  assert.deepEqual(mock.sentMessages, [
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "8",
+      scheme: "https",
+      host: "www.example.com",
+      category: "analytics",
+      decision: "allow",
+      acknowledge: false,
+    },
+  ]);
   assert.equal(mock.cookieGetAllCalls.length, 2);
   assert.deepEqual(mock.cookieGetAllCalls, [
     { storeId: "8" },
@@ -855,22 +943,78 @@ test("step 4a1 round 1 group J popup uses the tab's store 8 for every action", a
   await click(buttonIn(section, "Refuse"));
   assert.equal(mock.setCalls.length, beforeSets, "Refuse warns without writing");
   assert.ok(section.querySelector(".warning"), "warning shown");
-  assert.deepEqual(mock.sentMessages, []);
+  assert.deepEqual(mock.sentMessages, [
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "8",
+      scheme: "https",
+      host: "www.example.com",
+      category: "analytics",
+      decision: "allow",
+      acknowledge: false,
+    },
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "8",
+      scheme: "https",
+      host: "www.example.com",
+      category: "analytics",
+      decision: "refuse",
+      acknowledge: false,
+    },
+  ]);
+  assert.deepEqual(mock.store.siteChoices["0"], store0Choices);
+  assert.deepEqual(mock.store.siteChoiceAcks["0"], store0Acks);
   const confirm = buttonIn(section, "Refuse anyway");
   assert.ok(confirm, "Refuse anyway exists");
   await click(confirm);
   assert.equal(mock.setCalls.length, beforeSets + 1);
-  assert.deepEqual(Object.keys(mock.store.siteChoices), ["8"]);
+  assert.deepEqual(Object.keys(mock.store.siteChoices), ["0", "8"]);
   assert.equal(mock.store.siteChoices["8"][".example.com"].analytics, "refuse");
   assert.equal(mock.store.siteChoiceAcks["8"][".example.com"].analytics, true);
-  assert.equal(mock.store.siteChoiceAcks["0"], undefined);
-  assert.equal(mock.sentMessages.length, 1);
-  assert.deepEqual(mock.sentMessages[0], {
-    type: "sweep",
-    storeId: "8",
-    host: "www.example.com",
-    category: "analytics",
-  });
+  assert.deepEqual(mock.store.siteChoiceAcks["0"], store0Acks);
+  assert.deepEqual(mock.sentMessages, [
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "8",
+      scheme: "https",
+      host: "www.example.com",
+      category: "analytics",
+      decision: "allow",
+      acknowledge: false,
+    },
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "8",
+      scheme: "https",
+      host: "www.example.com",
+      category: "analytics",
+      decision: "refuse",
+      acknowledge: false,
+    },
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "8",
+      scheme: "https",
+      host: "www.example.com",
+      category: "analytics",
+      decision: "refuse",
+      acknowledge: true,
+    },
+    {
+      type: "sweep",
+      tabId: 1,
+      storeId: "8",
+      scheme: "https",
+      host: "www.example.com",
+      category: "analytics",
+    },
+  ]);
   assert.equal(mock.cookieGetAllCalls.length, 3);
   assert.deepEqual(mock.cookieGetAllCalls, [
     { storeId: "8" },
@@ -926,6 +1070,54 @@ test("step 4a1 round 1 group K kept note counts only the refused guess", async (
   assert.equal(kept[0].textContent, "1 stays: we are not sure what it is.");
 });
 
+test("step 4a1 round 1 group K name-guess note counts only the refused shared guess", async () => {
+  const cookies = [
+    baseCookie("segmentOne", "www.example.com", {
+      hostOnly: true,
+      storeId: "0",
+    }),
+    baseCookie("heapOther", ".example.com", {
+      hostOnly: false,
+      storeId: "0",
+    }),
+  ];
+  const choices = {
+    "0": {
+      "www.example.com": { analytics: "allow" },
+      ".example.com": { analytics: "refuse" },
+    },
+  };
+  let elements = await loadPopup({
+    cookies,
+    setup: () => {
+      mock.store.siteChoices = JSON.parse(JSON.stringify(choices));
+    },
+  });
+  let section = sectionFor(elements, "Analytics");
+  assert.ok(section);
+  assert.equal(byClass(section, "name").length, 2);
+  let kept = byClass(section, "kept-note");
+  assert.equal(kept.length, 1);
+  assert.equal(
+    kept[0].textContent,
+    "1 stays: we are only guessing from the cookie’s name."
+  );
+
+  elements = await loadPopup({
+    cookies,
+    setup: () => {
+      mock.store.siteChoices = JSON.parse(JSON.stringify(choices));
+      mock.store.siteChoiceAcks = {
+        "0": { ".example.com": { analytics: true } },
+      };
+    },
+  });
+  section = sectionFor(elements, "Analytics");
+  assert.ok(section);
+  kept = byClass(section, "kept-note");
+  assert.equal(kept.length, 0);
+});
+
 test("step 4a1 round 1 group K a default Allow next to a saved Allow is not Mixed", async () => {
   const elements = await loadPopup({
     cookies: [
@@ -949,4 +1141,578 @@ test("step 4a1 round 1 group K a default Allow next to a saved Allow is not Mixe
   assert.equal(byClass(section, "mixed").length, 0);
   assert.equal(buttonIn(section, "Allow").className.includes("on"), true);
   assert.equal(buttonIn(section, "Refuse").className.includes("on"), false);
+});
+
+// ── Step 4a2: worker saves, page check and new popup texts ──────────────────
+test("step 4a2 popup sends exact choose and sweep messages", async () => {
+  let elements = await loadPopup({
+    cookies: [baseCookie("_ga", ".example.com")],
+  });
+  let section = sectionFor(elements, "Analytics");
+  await click(buttonIn(section, "Allow"));
+  assert.deepEqual(mock.sentMessages, [
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "0",
+      scheme: "https",
+      host: "www.example.com",
+      category: "analytics",
+      decision: "allow",
+      acknowledge: false,
+    },
+  ]);
+  assert.equal(elements.status.textContent, "Allowed.");
+
+  elements = await loadPopup({
+    cookies: [baseCookie("madeUpName", ".example.com")],
+  });
+  section = sectionFor(elements, "Unidentified");
+  await click(buttonIn(section, "Refuse"));
+  assert.deepEqual(mock.sentMessages, [
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "0",
+      scheme: "https",
+      host: "www.example.com",
+      category: "unknown",
+      decision: "refuse",
+      acknowledge: false,
+    },
+  ]);
+  assert.equal(mock.setCalls.length, 0);
+  const warningEl = section.querySelector(".warning");
+  assert.ok(warningEl);
+  await click(buttonIn(warningEl, "Refuse anyway"));
+  assert.deepEqual(mock.sentMessages, [
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "0",
+      scheme: "https",
+      host: "www.example.com",
+      category: "unknown",
+      decision: "refuse",
+      acknowledge: false,
+    },
+    {
+      type: "choose",
+      tabId: 1,
+      storeId: "0",
+      scheme: "https",
+      host: "www.example.com",
+      category: "unknown",
+      decision: "refuse",
+      acknowledge: true,
+    },
+    {
+      type: "sweep",
+      tabId: 1,
+      storeId: "0",
+      scheme: "https",
+      host: "www.example.com",
+      category: "unknown",
+    },
+  ]);
+});
+
+test("step 4a2 page changed while the warning is open shows the page-changed hint", async () => {
+  const elements = await loadPopup({
+    cookies: [baseCookie("madeUpName", ".example.com")],
+  });
+  assert.equal(byClass(elements.header, "site-note").length, 1);
+  const section = sectionFor(elements, "Unidentified");
+  await click(buttonIn(section, "Refuse"));
+  const warningEl = section.querySelector(".warning");
+  assert.ok(warningEl);
+  mock.tabsGet = () => ({
+    id: 1,
+    url: "https://other.example.com/page",
+    incognito: false,
+    active: true,
+  });
+  await click(buttonIn(warningEl, "Refuse anyway"));
+  assert.equal(
+    elements.content.innerHTML,
+    '<p class="hint">The page changed. Open Cookie Cutter again.</p>'
+  );
+  assert.equal(elements["site-label"].textContent, "—");
+  assert.equal(byClass(elements.header, "site-note").length, 0);
+  assert.equal(mock.tabsQueryCalls.length, 1, "no refresh");
+  assert.equal(
+    mock.sentMessages.filter((m) => m.type === "sweep").length,
+    0,
+    "no sweep"
+  );
+  assert.equal(mock.setCalls.length, 0);
+  assert.deepEqual(mock.store, {});
+  assert.equal(mock.cookies.length, 1);
+});
+
+test("step 4a2 page changed between save and sweep shows the sweep page-changed hint", async () => {
+  const elements = await loadPopup({
+    cookies: [baseCookie("_ga", ".example.com")],
+    setup: () => {
+      mock.sendMessageImpl = async (msg) => {
+        if (msg.type === "choose") {
+          const res = await sendToWorker(msg);
+          if (msg.acknowledge === true) {
+            mock.tabsGet = () => ({
+              id: 1,
+              url: "https://other.example.com/page",
+              incognito: false,
+              active: true,
+            });
+          }
+          return res;
+        }
+        return sendToWorker(msg);
+      };
+    },
+  });
+  const section = sectionFor(elements, "Analytics");
+  await click(buttonIn(section, "Refuse"));
+  const warningEl = section.querySelector(".warning");
+  assert.ok(warningEl);
+  const beforeCookieReads = mock.cookieGetAllCalls.length;
+  await click(buttonIn(warningEl, "Refuse anyway"));
+  assert.equal(
+    elements.content.innerHTML,
+    '<p class="hint">Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open Cookie Cutter again.</p>'
+  );
+  assert.equal(elements["site-label"].textContent, "—");
+  assert.equal(byClass(elements.header, "site-note").length, 0);
+  assert.equal(mock.tabsQueryCalls.length, 1, "no refresh");
+  assert.equal(
+    mock.store.siteChoices["0"][".example.com"].analytics,
+    "refuse"
+  );
+  assert.equal(mock.store.siteChoiceAcks["0"][".example.com"].analytics, true);
+  assert.equal(mock.cookies.length, 1);
+  assert.deepEqual(mock.removeAttempts, []);
+  assert.equal(
+    mock.cookieGetAllCalls.length,
+    beforeCookieReads,
+    "sweep stopped before cookie read"
+  );
+});
+
+test("step 4a2 no answer or unknown save answer shows the check-saved text", async () => {
+  const replies = [
+    ["undefined", () => undefined],
+    ["rejected", () => Promise.reject(new Error("rejected"))],
+    ["empty object", () => ({})],
+    ["unknown fields", () => ({ removed: 1, kept: 0, failed: 0 })],
+  ];
+  for (const [label, sent] of replies) {
+    const elements = await loadPopup({
+      cookies: [baseCookie("_ga", ".example.com")],
+      setup: () => {
+        mock.sendMessageImpl = sent;
+      },
+    });
+    const section = sectionFor(elements, "Analytics");
+    await click(buttonIn(section, "Allow"));
+    assert.equal(
+      elements.status.textContent,
+      "Could not check if your choice was saved. Open Cookie Cutter again.",
+      label
+    );
+    assert.equal(mock.setCalls.length, 0, `${label}: no write`);
+    assert.deepEqual(mock.store, {}, `${label}: storage untouched`);
+    assert.equal(
+      mock.sentMessages.filter((m) => m.type === "sweep").length,
+      0,
+      `${label}: no sweep`
+    );
+    assert.equal(mock.cookies.length, 1, `${label}: cookie untouched`);
+  }
+
+  const elements = await loadPopup({
+    cookies: [baseCookie("madeUpName", ".example.com")],
+    setup: () => {
+      mock.sendMessageImpl = (msg) =>
+        msg.type === "choose" && msg.acknowledge !== true
+          ? sendToWorker(msg)
+          : undefined;
+    },
+  });
+  const section = sectionFor(elements, "Unidentified");
+  await click(buttonIn(section, "Refuse"));
+  const warningEl = section.querySelector(".warning");
+  assert.ok(warningEl);
+  await click(buttonIn(warningEl, "Refuse anyway"));
+  assert.equal(
+    elements.status.textContent,
+    "Could not check if your choice was saved. Open Cookie Cutter again."
+  );
+  assert.equal(mock.setCalls.length, 0);
+  assert.deepEqual(mock.store, {});
+  assert.equal(mock.cookies.length, 1);
+  assert.equal(mock.sentMessages.filter((m) => m.type === "sweep").length, 0);
+});
+
+test("step 4a2 a worker that only says no writes nothing from the popup", async () => {
+  const elements = await loadPopup({
+    cookies: [
+      baseCookie("_ga", ".example.com"),
+      baseCookie("madeUpName", ".example.com"),
+    ],
+    setup: () => {
+      mock.sendMessageImpl = () => ({ ok: false, error: "denied" });
+    },
+  });
+  let section = sectionFor(elements, "Analytics");
+  await click(buttonIn(section, "Allow"));
+  assert.equal(
+    elements.status.textContent,
+    "Could not save your choice. Try again."
+  );
+  assert.equal(mock.setCalls.length, 0);
+  assert.deepEqual(mock.store, {});
+  section = sectionFor(elements, "Unidentified");
+  await click(buttonIn(section, "Refuse"));
+  assert.equal(
+    elements.status.textContent,
+    "Could not save your choice. Try again."
+  );
+  assert.equal(section.querySelector(".warning"), null);
+  assert.equal(mock.setCalls.length, 0);
+  assert.equal(
+    mock.sentMessages.filter((m) => m.type === "sweep").length,
+    0
+  );
+});
+
+test("step 4a2 round 1 group A popup rejects mixed or unclear save answers for every click", async () => {
+  const checkText =
+    "Could not check if your choice was saved. Open Cookie Cutter again.";
+  const saveText = "Could not save your choice. Try again.";
+  const pageChangedHtml =
+    '<p class="hint">The page changed. Open Cookie Cutter again.</p>';
+  const replies = [
+    {
+      label: "ok true with error",
+      make: () => ({ ok: true, error: "error" }),
+      text: checkText,
+    },
+    {
+      label: "ok true with warning",
+      make: () => ({ ok: true, needsWarning: true }),
+      text: checkText,
+    },
+    { label: "numeric ok", make: () => ({ ok: 1 }), text: checkText },
+    {
+      label: "inherited ok",
+      make: () => Object.create({ ok: true }),
+      text: checkText,
+    },
+    { label: "empty object", make: () => ({}), text: checkText },
+    { label: "no answer", make: () => undefined, text: checkText },
+    {
+      label: "clear no with error",
+      make: () => ({ ok: false, error: "denied" }),
+      text: saveText,
+    },
+    {
+      label: "page changed with flags",
+      make: () => ({ ok: true, needsWarning: true, error: "page-changed" }),
+      pageChanged: true,
+    },
+  ];
+  for (const action of ["Allow", "Refuse", "Refuse anyway"]) {
+    for (const reply of replies) {
+      const label = `${action}: ${reply.label}`;
+      let chooseCalls = 0;
+      const elements = await loadPopup({
+        cookies: [
+          baseCookie("_ga", ".example.com"),
+          baseCookie("madeUpName", ".example.com"),
+        ],
+        setup: () => {
+          mock.sendMessageImpl = (msg) => {
+            if (msg.type === "choose") {
+              chooseCalls++;
+              if (action === "Refuse anyway" && chooseCalls === 1) {
+                return { ok: false, needsWarning: true };
+              }
+              return reply.make();
+            }
+            return { removed: 0, kept: 0, failed: 0 };
+          };
+        },
+      });
+      const section = sectionFor(
+        elements,
+        action === "Allow" ? "Analytics" : "Unidentified"
+      );
+      assert.ok(section, label);
+      await click(
+        buttonIn(section, action === "Allow" ? "Allow" : "Refuse")
+      );
+      if (action === "Refuse anyway") {
+        const warningEl = section.querySelector(".warning");
+        assert.ok(warningEl, `${label}: warning first`);
+        await click(buttonIn(warningEl, "Refuse anyway"));
+      }
+      if (reply.pageChanged) {
+        assert.equal(
+          elements.content.innerHTML,
+          pageChangedHtml,
+          `${label}: page changed hint`
+        );
+        assert.equal(elements["site-label"].textContent, "—", `${label}: label`);
+        assert.equal(elements.status.textContent, "", `${label}: no status`);
+      } else {
+        assert.equal(
+          elements.status.textContent,
+          reply.text,
+          `${label}: status`
+        );
+      }
+      assert.equal(mock.setCalls.length, 0, `${label}: no write`);
+      assert.deepEqual(mock.store, {}, `${label}: storage untouched`);
+      assert.equal(mock.tabsQueryCalls.length, 1, `${label}: no refresh`);
+      assert.equal(
+        mock.sentMessages.filter((m) => m.type === "sweep").length,
+        0,
+        `${label}: no sweep`
+      );
+      assert.equal(mock.cookies.length, 2, `${label}: cookies untouched`);
+    }
+  }
+});
+
+function shopOptions(extra = {}) {
+  return {
+    tab: "http://shop.example.com/cart?x=1",
+    tabId: 51,
+    stores: [{ id: "9", tabIds: [51] }],
+    cookies: [baseCookie("_gcl_aw", ".shop.example.com", { storeId: "9" })],
+    ...extra,
+  };
+}
+
+const shopChoose = (decision, acknowledge) => ({
+  type: "choose",
+  tabId: 51,
+  storeId: "9",
+  scheme: "http",
+  host: "shop.example.com",
+  category: "advertising",
+  decision,
+  acknowledge,
+});
+
+const shopSweep = () => ({
+  type: "sweep",
+  tabId: 51,
+  storeId: "9",
+  scheme: "http",
+  host: "shop.example.com",
+  category: "advertising",
+});
+
+test("step 4a2 round 1 group F http shop tab 51 store 9 sends exact messages", async () => {
+  let elements = await loadPopup(shopOptions());
+  assert.equal(elements["site-label"].textContent, "shop.example.com");
+  let section = sectionFor(elements, "Advertising");
+  assert.ok(section);
+  await click(buttonIn(section, "Allow"));
+  assert.deepEqual(mock.sentMessages, [shopChoose("allow", false)]);
+  assert.equal(elements.status.textContent, "Allowed.");
+
+  elements = await loadPopup(shopOptions());
+  section = sectionFor(elements, "Advertising");
+  assert.ok(section);
+  await click(buttonIn(section, "Refuse"));
+  assert.deepEqual(mock.sentMessages, [shopChoose("refuse", false)]);
+  const warningEl = section.querySelector(".warning");
+  assert.ok(warningEl);
+  await click(buttonIn(warningEl, "Refuse anyway"));
+  assert.deepEqual(mock.sentMessages, [
+    shopChoose("refuse", false),
+    shopChoose("refuse", true),
+    shopSweep(),
+  ]);
+});
+
+test("step 4a2 round 1 group F popup uses the shown page after the tab changes and reads no tab before refresh", async () => {
+  const otherTab = {
+    id: 51,
+    url: "https://other.example.com/page",
+    incognito: false,
+    active: true,
+  };
+  for (const action of ["Allow", "Refuse", "Refuse anyway"]) {
+    const elements = await loadPopup(shopOptions());
+    const sentAt = [];
+    let chooseCount = 0;
+    mock.tabsQuery = async () => [otherTab];
+    mock.tabsGet = (id) => (id === 51 ? otherTab : undefined);
+    mock.sendMessageImpl = (msg) => {
+      sentAt.push({
+        msg: JSON.parse(JSON.stringify(msg)),
+        tabsQuery: mock.tabsQueryCalls.length,
+        tabsGet: mock.tabsGetCalls.length,
+      });
+      if (msg.type === "choose") {
+        chooseCount++;
+        if (action !== "Allow" && chooseCount === 1) {
+          return { ok: false, needsWarning: true };
+        }
+        return { ok: true };
+      }
+      return { removed: 0, kept: 0, failed: 0 };
+    };
+    const section = sectionFor(elements, "Advertising");
+    assert.ok(section, `${action}: section`);
+    await click(buttonIn(section, action === "Allow" ? "Allow" : "Refuse"));
+    if (action === "Refuse anyway") {
+      const warningEl = section.querySelector(".warning");
+      assert.ok(warningEl, `${action}: warning`);
+      await click(buttonIn(warningEl, "Refuse anyway"));
+    }
+    const expected =
+      action === "Allow"
+        ? [shopChoose("allow", false)]
+        : action === "Refuse"
+          ? [shopChoose("refuse", false)]
+          : [
+              shopChoose("refuse", false),
+              shopChoose("refuse", true),
+              shopSweep(),
+            ];
+    assert.deepEqual(
+      sentAt.map((entry) => entry.msg),
+      expected,
+      `${action}: message page`
+    );
+    for (const entry of sentAt) {
+      assert.equal(entry.tabsQuery, 1, `${action}: no tab query before send`);
+      assert.equal(entry.tabsGet, 0, `${action}: no tab read before send`);
+    }
+    assert.equal(
+      mock.tabsQueryCalls.length,
+      action === "Refuse" ? 1 : 2,
+      `${action}: only refresh reads the tab`
+    );
+    assert.equal(mock.tabsGetCalls.length, 0, `${action}: popup does not call tabs.get`);
+    if (action !== "Refuse") {
+      assert.equal(
+        elements["site-label"].textContent,
+        "other.example.com",
+        `${action}: refresh got the new page`
+      );
+    }
+  }
+});
+
+test("step 4a2 round 1 group F page-changed on Allow and the first Refuse stops", async () => {
+  for (const action of ["Allow", "Refuse"]) {
+    const elements = await loadPopup(
+      shopOptions({
+        setup: () => {
+          mock.sendMessageImpl = (msg) =>
+            msg.type === "choose"
+              ? { ok: false, error: "page-changed" }
+              : { removed: 0, kept: 0, failed: 0 };
+        },
+      })
+    );
+    const section = sectionFor(elements, "Advertising");
+    assert.ok(section, `${action}: section`);
+    await click(buttonIn(section, action));
+    assert.equal(
+      elements.content.innerHTML,
+      '<p class="hint">The page changed. Open Cookie Cutter again.</p>',
+      `${action}: hint`
+    );
+    assert.equal(elements["site-label"].textContent, "—", `${action}: label`);
+    assert.equal(elements.status.textContent, "", `${action}: no status`);
+    assert.equal(mock.tabsQueryCalls.length, 1, `${action}: no refresh`);
+    assert.equal(mock.tabsGetCalls.length, 0, `${action}: no tab read`);
+    assert.equal(mock.setCalls.length, 0, `${action}: no write`);
+    assert.deepEqual(mock.store, {}, `${action}: storage untouched`);
+    assert.deepEqual(mock.sentMessages, [
+      shopChoose(action === "Allow" ? "allow" : "refuse", false),
+    ]);
+    assert.equal(mock.sentMessages.filter((m) => m.type === "sweep").length, 0);
+    assert.equal(mock.cookies.length, 1, `${action}: cookie untouched`);
+  }
+});
+
+test("step 4a2 round 1 group F a saved Refuse stops when the sweep says the page changed", async () => {
+  const elements = await loadPopup(
+    shopOptions({
+      setup: () => {
+        mock.sendMessageImpl = (msg) =>
+          msg.type === "choose"
+            ? { ok: true }
+            : { removed: 0, kept: 0, failed: 0, pageChanged: true };
+      },
+    })
+  );
+  assert.equal(byClass(elements.header, "site-note").length, 1);
+  const section = sectionFor(elements, "Advertising");
+  assert.ok(section);
+  await click(buttonIn(section, "Refuse"));
+  assert.equal(
+    elements.content.innerHTML,
+    '<p class="hint">Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open Cookie Cutter again.</p>'
+  );
+  assert.equal(elements["site-label"].textContent, "—");
+  assert.equal(byClass(elements.header, "site-note").length, 0);
+  assert.equal(elements.status.textContent, "");
+  assert.equal(mock.tabsQueryCalls.length, 1, "no refresh");
+  assert.equal(mock.tabsGetCalls.length, 0, "no tab read");
+  assert.equal(mock.setCalls.length, 0, "no write");
+  assert.deepEqual(mock.store, {}, "storage untouched");
+  assert.deepEqual(mock.sentMessages, [shopChoose("refuse", false), shopSweep()]);
+  assert.equal(mock.cookies.length, 1, "cookie untouched");
+});
+
+test("step 4a2 round 1 group F the page-changed hint stays after the status timer", async () => {
+  const timers = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms) => {
+    timers.push({ fn, ms });
+    return timers.length;
+  };
+  try {
+    let chooseCount = 0;
+    const elements = await loadPopup(
+      shopOptions({
+        setup: () => {
+          mock.sendMessageImpl = (msg) => {
+            if (msg.type === "choose") {
+              chooseCount++;
+              return { ok: true };
+            }
+            return { removed: 0, kept: 0, failed: 0, pageChanged: true };
+          };
+        },
+      })
+    );
+    let section = sectionFor(elements, "Advertising");
+    await click(buttonIn(section, "Allow"));
+    assert.equal(elements.status.textContent, "Allowed.");
+    assert.equal(timers.length, 1);
+    assert.equal(timers[0].ms, 2500);
+    section = sectionFor(elements, "Advertising");
+    assert.ok(section);
+    await click(buttonIn(section, "Refuse"));
+    assert.equal(chooseCount, 2);
+    const hintHtml =
+      '<p class="hint">Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open Cookie Cutter again.</p>';
+    assert.equal(elements.content.innerHTML, hintHtml);
+    for (const timer of timers.splice(0)) timer.fn();
+    await settle();
+    assert.equal(elements.status.textContent, "");
+    assert.equal(elements.content.innerHTML, hintHtml);
+    assert.equal(elements["site-label"].textContent, "—");
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
 });

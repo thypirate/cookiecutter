@@ -38,6 +38,7 @@ const EXPECTED_PACKAGED = [
   "src/cookie-db.js",
   "src/icons/icon128.png",
   "src/icons/icon48.png",
+  "src/page.js",
   "src/popup.css",
   "src/popup.html",
   "src/popup.js",

@@ -52,8 +52,10 @@ the same rule, and company-domain guesses always stay.
    nothing. The sweep rereads the saved choices before every removal. It stops if this
    site is no longer refused, and skips any cookie it may no longer delete.
    The warning is skipped only when every address the choice covers already
-   has a saved Refuse for that category and its own confirmation. A name guess
-   or unknown cookie is deleted only after you explicitly refuse its category
+   has a saved Refuse for that category and its own confirmation. Before it
+   saves or cleans up, the extension checks that you are still on the same
+   site. If not, it stops and asks you to open it again. A name guess or
+   unknown cookie is deleted only after you explicitly refuse its category
    and confirm the warning. Guesses from the company domain and necessary
    cookies are always kept. The popup says how many cookies stay and why. If a
    sweep cannot read the state or cookies, the popup says “Could not check the
