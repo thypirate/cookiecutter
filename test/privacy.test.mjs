@@ -360,6 +360,7 @@ test("manifest has no unexpected entries or origins", () => {
     "host_permissions",
     "icons",
     "manifest_version",
+    "minimum_chrome_version",
     "name",
     "permissions",
     "version",
@@ -372,6 +373,7 @@ test("manifest has no unexpected entries or origins", () => {
     "default_popup",
     "default_title",
   ]);
+  assert.equal(manifest.minimum_chrome_version, "130");
   assert.deepEqual(Object.keys(manifest.icons).sort(), ["128", "48"]);
   assert.equal(manifest.content_scripts.length, 1);
   assert.deepEqual(

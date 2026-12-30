@@ -57,7 +57,10 @@ Manifest V3. Declares:
 - **Action:** the toolbar popup (`src/popup.html`).
 - **CSP:** `content_security_policy.extension_pages` only allows self-hosted
   scripts, styles and images, and blocks connections and form submissions.
-- **`browser_specific_settings.gecko`:** lets the same build load in Firefox.
+- **`minimum_chrome_version`:** `"130"`, because older versions do not report
+  `hasCrossSiteAncestor` on partitioned cookies.
+- **`browser_specific_settings.gecko`:** kept for later; Firefox is not
+  supported yet.
 
 ### `src/browser.ts` — cross-browser shim
 ```js
@@ -188,7 +191,7 @@ The single source of truth, persisted in `chrome.storage.local`.
   deletes a guess or unknown cookie.
 
 ### `src/page.ts` — shared page helpers
-The worker and the popup use the same three pure functions:
+The worker and the popup use the same five pure functions:
 - **`pageOf(tab)`** returns `{ tabId, scheme, host }` for a tab with an integer
   `id` and a valid HTTP(S) address; otherwise `null`. `scheme` is `"http"` or
   `"https"` and `host` is the URL's hostname.
@@ -199,6 +202,14 @@ The worker and the popup use the same three pure functions:
   only the value's own fields. An array or anything that is not an object
   returns an empty object. The worker passes the message and sender through it
   first, and the popup passes the answer to `choose` through it.
+- **`isPartitioned(cookie)`** returns true when `partitionKey` is neither
+  `undefined` nor `null`.
+- **`isOwnPartition(page, cookie)`** returns true only when the partition key's
+  own `hasCrossSiteAncestor` is exactly `false`, its own `topLevelSite` is a
+  text of the form scheme and host only (no port, path or anything else), the
+  scheme is that of the page, and the host is the page's host or a parent of
+  it at a dot. Everything else is false: an empty key, a missing or odd field,
+  inherited fields or another site.
 
 ### `src/background.ts` — the engine (service worker)
 One job: **clean up refused cookies, check the page, save choices and apply
@@ -209,7 +220,8 @@ browser.cookies.onChanged.addListener(({ cookie, removed, cause }) => { ... });
 When a cookie is freshly set, it `classify()`s it, reads `getState()` and calls
 `decide()` with `{ storeId: cookie.storeId, key: cookieKey(cookie) }`; only a
 `delete` result calls `cookies.remove()`. Removal events, non-explicit causes
-and a missing store are ignored.
+and a missing store are ignored. A separately kept (partitioned) cookie ends
+the event before the saved choices are read, so nothing deletes it before 4c.
 
 The popup only asks. The message listener passes both the message and the
 sender through `ownFields` first and uses only the results. The worker accepts
@@ -242,11 +254,14 @@ fine).
   cookie before it. A changed page answers zero counts plus `pageChanged: true`;
   an error answers `{ removed: 0, kept: 0, failed: 0, error: true }`. Then it
   answers zero counts and reads no cookies if the host's own key
-  (`siteKeys(host)[0]`) is not explicitly refused by a site or global choice. It
-  reads `getAll({ storeId })` and keeps only cookies in that store that `covers`
-  accepts. It classifies each cookie again in the worker, touches only that
-  category, and decides each cookie with its own key. A default Refuse never
-  deletes anything in a sweep. Before each removal it rereads the choices; it
+  (`siteKeys(host)[0]`) is not explicitly refused by a site or global choice.
+  It reads `getAll({ storeId })`, without a partition key, so the browser
+  returns ordinary cookies only. It keeps only cookies in that store that
+  `covers` accepts. It skips any partitioned cookie, also when the browser
+  returns one without a key. It classifies each cookie again in the worker,
+  touches only that category, and decides each cookie with its own key. A
+  default Refuse never deletes anything in a sweep. Before each removal it
+  rereads the choices; it
   stops if the host's own key is no longer an explicit Refuse, and otherwise
   re-decides that cookie with its own key. It returns `{ removed, kept, failed }`;
   a removal counts only when `cookies.remove` returns details, while null or a
@@ -315,8 +330,11 @@ What you see when you click the toolbar icon.
    require exactly one store to list the tab ID; otherwise show “Could not
    check the cookies. Try again.”
 3. Load `getState()`, set the "Auto-reject website cookie banners" checkbox.
-   Call `cookies.getAll({ storeId })` and keep cookies in that store that
-   `covers(host, cookie)` accepts; `groupByCategory()` via `classify()`. The
+   Call `cookies.getAll({ storeId, partitionKey: {} })` and keep cookies in that
+   store that `covers(host, cookie)` accepts and that are either ordinary or
+   pass `isOwnPartition(page, cookie)`. Foreign separate cookies, ones with a
+   cross-site ancestor and sibling-site ones are ignored;
+   `groupByCategory()` via `classify()`. The
    site label shows the full host. When the host has more than one key, one
    note under the label says the choice also covers shared cookies and the last
    choice wins.
@@ -329,7 +347,12 @@ What you see when you click the toolbar icon.
    differ, neither button is highlighted and **Mixed** appears. If a refused
    choice keeps cookies, a note says how many and why, for example “2 stay: we
    are not sure what they are.” It counts only cookies whose own choice is
-   Refuse. New UI is built with `createElement` and `textContent`.
+   Refuse. A separately kept cookie in a refused category that `decide()` would
+   otherwise delete counts under its own reason: for one, “1 stays: the browser
+   keeps it separately for this site, and we cannot delete it yet.”; for more,
+   “2 stay: the browser keeps them separately for this site, and we cannot
+   delete them yet.” A separate cookie that stays for another reason keeps
+   that reason's note. New UI is built with `createElement` and `textContent`.
 
 The popup no longer imports `setSitePolicy`. It keeps the page of the list it
 shows (`tabId`, `storeId`, `scheme`, `host`) and sends exactly that with every
@@ -370,8 +393,9 @@ again.” when nothing was removed, or “Removed N cookie(s). Could not check t
 rest.” when some were; no reply uses the first text. `refresh()` never
 writes the status line, so those results stay; when the tab, state or cookies
 cannot be read it shows “Could not check the cookies. Try again.” as a content
-hint instead. The footer explains that recognised cookies are deleted when
-refused, guesses stay unless confirmed, and company-domain guesses always stay.
+hint instead. The footer explains that recognised cookies are deleted when refused
+unless the browser keeps them separately, guesses stay unless confirmed, and
+company-domain guesses always stay.
 The checkbox calls `setAutoReject()`, read by the content script on the next
 page load; if saving fails, the box returns to its last saved value and keeps
 the save error text.
@@ -429,7 +453,7 @@ This companion is separate from the extension, which has no network calls.
 
 | Want to… | Touch |
 |----------|-------|
-| Recognize more cookies / services | `KNOWN`, `PATTERNS`, `DOMAINS` in `cookie-db.ts` |
+| Recognize more cookies / services | `KNOWN`, `SCOPED_NAMES`, `SCOPED_EXACT`, `PROTECTED_RULES`, `VENDOR_RULES`, `LOOSE_RULES`, `DOMAINS` in `cookie-db.ts` |
 | Dismiss more cookie banners | `VENDOR_RULES` / `UNPAIRED_SELECTORS` / `HIDE_SELECTORS` in `content.ts`, or regenerate `banner-db.js` from the EasyList Cookie List |
 | Change default allow/refuse | `DEFAULT_POLICY` in `storage.ts` |
 | Add a lifetime "trackers blocked" total | persist a counter in `storage.ts`, update in `background.ts` |

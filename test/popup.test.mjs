@@ -909,7 +909,7 @@ test("step 4a1 round 1 group J popup uses the tab's store 8 for every action", a
   const store0Choices = JSON.parse(JSON.stringify(mock.store.siteChoices["0"]));
   const store0Acks = JSON.parse(JSON.stringify(mock.store.siteChoiceAcks["0"]));
   assert.equal(elements["site-label"].textContent, "www.example.com");
-  assert.deepEqual(mock.cookieGetAllCalls, [{ storeId: "8" }]);
+  assert.deepEqual(mock.cookieGetAllCalls, [{ storeId: "8", partitionKey: {} }]);
   let section = sectionFor(elements, "Analytics");
   assert.ok(section);
   assert.equal(byClass(section, "name").length, 1);
@@ -933,8 +933,8 @@ test("step 4a1 round 1 group J popup uses the tab's store 8 for every action", a
   ]);
   assert.equal(mock.cookieGetAllCalls.length, 2);
   assert.deepEqual(mock.cookieGetAllCalls, [
-    { storeId: "8" },
-    { storeId: "8" },
+    { storeId: "8", partitionKey: {} },
+    { storeId: "8", partitionKey: {} },
   ]);
 
   section = sectionFor(elements, "Analytics");
@@ -1017,9 +1017,9 @@ test("step 4a1 round 1 group J popup uses the tab's store 8 for every action", a
   ]);
   assert.equal(mock.cookieGetAllCalls.length, 3);
   assert.deepEqual(mock.cookieGetAllCalls, [
-    { storeId: "8" },
-    { storeId: "8" },
-    { storeId: "8" },
+    { storeId: "8", partitionKey: {} },
+    { storeId: "8", partitionKey: {} },
+    { storeId: "8", partitionKey: {} },
   ]);
 });
 
@@ -1715,4 +1715,148 @@ test("step 4a2 round 1 group F the page-changed hint stays after the status time
   } finally {
     globalThis.setTimeout = realSetTimeout;
   }
+});
+
+// ── Step 4b: separately kept cookies in the popup ───────────────────────────
+function secretPartitioned(name, domain, partitionKey) {
+  const cookie = baseCookie(name, domain, { partitionKey });
+  Object.defineProperty(cookie, "value", {
+    enumerable: true,
+    get() {
+      throw new Error("cookie value must not be read");
+    },
+  });
+  return cookie;
+}
+
+test("step 4b popup lists own partitioned cookies and reads them with an empty key", async () => {
+  const cookies = [
+    baseCookie("plainCookie", ".example.com"),
+    secretPartitioned("ownOne", ".example.com", {
+      topLevelSite: "https://example.com",
+      hasCrossSiteAncestor: false,
+    }),
+    secretPartitioned("ownHost", ".example.com", {
+      topLevelSite: "https://www.example.com",
+      hasCrossSiteAncestor: false,
+    }),
+    secretPartitioned("foreignOne", ".example.com", {
+      topLevelSite: "https://other.test",
+      hasCrossSiteAncestor: false,
+    }),
+    secretPartitioned("crossOne", ".example.com", {
+      topLevelSite: "https://example.com",
+      hasCrossSiteAncestor: true,
+    }),
+    secretPartitioned("siblingOne", ".example.com", {
+      topLevelSite: "https://shop.example.com",
+      hasCrossSiteAncestor: false,
+    }),
+  ];
+  const elements = await loadPopup({ cookies });
+  assert.deepEqual(mock.cookieGetAllCalls, [
+    { storeId: "0", partitionKey: {} },
+  ]);
+  const names = byClass(elements.content, "name")
+    .map((node) => node.textContent)
+    .sort();
+  assert.deepEqual(names, ["ownHost", "ownOne", "plainCookie"]);
+});
+
+test("step 4b popup shows the separate kept note for one and two cookies", async () => {
+  const ownKey = {
+    topLevelSite: "https://example.com",
+    hasCrossSiteAncestor: false,
+  };
+  let elements = await loadPopup({
+    cookies: [secretPartitioned("_ga", ".example.com", ownKey)],
+  });
+  let section = sectionFor(elements, "Analytics");
+  assert.ok(section);
+  let notes = byClass(section, "kept-note");
+  assert.equal(notes.length, 1);
+  assert.equal(
+    notes[0].textContent,
+    "1 stays: the browser keeps it separately for this site, and we cannot delete it yet."
+  );
+
+  elements = await loadPopup({
+    cookies: [
+      secretPartitioned("_ga", ".example.com", ownKey),
+      secretPartitioned("_gid", ".example.com", ownKey),
+    ],
+  });
+  section = sectionFor(elements, "Analytics");
+  assert.ok(section);
+  notes = byClass(section, "kept-note");
+  assert.equal(notes.length, 1);
+  assert.equal(
+    notes[0].textContent,
+    "2 stay: the browser keeps them separately for this site, and we cannot delete them yet."
+  );
+});
+
+test("step 4b popup keeps the guess note for a separate name guess and clears notes after Allow", async () => {
+  const ownKey = {
+    topLevelSite: "https://example.com",
+    hasCrossSiteAncestor: false,
+  };
+  let elements = await loadPopup({
+    cookies: [secretPartitioned("guest_id", ".example.com", ownKey)],
+  });
+  let section = sectionFor(elements, "Social");
+  assert.ok(section);
+  let notes = byClass(section, "kept-note");
+  assert.equal(notes.length, 1);
+  assert.equal(
+    notes[0].textContent,
+    "1 stays: we are only guessing from the cookie’s name."
+  );
+
+  elements = await loadPopup({
+    cookies: [secretPartitioned("_ga", ".example.com", ownKey)],
+    setup: () => {
+      mock.store.siteChoices = siteChoiceStore("www.example.com", {
+        analytics: "allow",
+      });
+    },
+  });
+  section = sectionFor(elements, "Analytics");
+  assert.ok(section);
+  assert.equal(byClass(section, "kept-note").length, 0);
+});
+
+test("step 4b popup keeps a separate cookie listed with its note after Refuse anyway", async () => {
+  const ownKey = {
+    topLevelSite: "https://example.com",
+    hasCrossSiteAncestor: false,
+  };
+  const separate = secretPartitioned("_ga", ".example.com", ownKey);
+  const elements = await loadPopup({
+    cookies: [separate],
+    setup: () => {
+      mock.sendMessageImpl = (msg) => sendToWorker(msg);
+    },
+  });
+  let section = sectionFor(elements, "Analytics");
+  assert.ok(section);
+  await click(buttonIn(section, "Refuse"));
+  const warningEl = section.querySelector(".warning");
+  assert.ok(warningEl);
+  await click(buttonIn(warningEl, "Refuse anyway"));
+  assert.equal(mock.cookies.length, 1);
+  assert.equal(mock.cookies[0], separate);
+  assert.deepEqual(mock.removeAttempts, []);
+  section = sectionFor(elements, "Analytics");
+  assert.ok(section);
+  assert.deepEqual(
+    byClass(section, "name").map((node) => node.textContent),
+    ["_ga"]
+  );
+  const notes = byClass(section, "kept-note");
+  assert.equal(notes.length, 1);
+  assert.equal(
+    notes[0].textContent,
+    "1 stays: the browser keeps it separately for this site, and we cannot delete it yet."
+  );
 });

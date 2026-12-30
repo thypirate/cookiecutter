@@ -28,6 +28,13 @@ type DecisionInfo = Omit<Classification, "source" | "inferred"> & {
 
 type SafeCookie = Omit<chrome.cookies.Cookie, "value">;
 
+// A browser answer whose fields the code has not checked yet.
+type Unchecked<T> = { [K in keyof T]?: unknown };
+
+type SafeCookieChange = Omit<chrome.cookies.CookieChangeInfo, "cookie"> & {
+  cookie: SafeCookie;
+};
+
 type HostPlace = {
   storeId: string;
   host: string;

@@ -26,9 +26,41 @@ export function pageOf(tab: unknown): Page | null {
   };
 }
 
+export function isPartitioned(cookie: unknown): boolean {
+  if (!cookie || typeof cookie !== "object") return false;
+  const key = (cookie as Record<string, unknown>).partitionKey;
+  return key !== undefined && key !== null;
+}
+
+export function isOwnPartition(page: unknown, cookie: unknown): boolean {
+  if (!page || typeof page !== "object") return false;
+  const scheme = (page as Record<string, unknown>).scheme;
+  const host = (page as Record<string, unknown>).host;
+  if (scheme !== "http" && scheme !== "https") return false;
+  if (typeof host !== "string" || !host) return false;
+  if (!isPartitioned(cookie)) return false;
+  const key = (cookie as Record<string, unknown>).partitionKey;
+  if (typeof key !== "object" || Array.isArray(key)) return false;
+  if (!Object.prototype.hasOwnProperty.call(key, "hasCrossSiteAncestor")) {
+    return false;
+  }
+  if ((key as Record<string, unknown>).hasCrossSiteAncestor !== false) return false;
+  if (!Object.prototype.hasOwnProperty.call(key, "topLevelSite")) {
+    return false;
+  }
+  const topLevelSite = (key as Record<string, unknown>).topLevelSite;
+  if (typeof topLevelSite !== "string") return false;
+  const prefix = `${scheme}://`;
+  if (!topLevelSite.startsWith(prefix)) return false;
+  const siteHost = topLevelSite.slice(prefix.length);
+  if (!siteHost) return false;
+  if (host === siteHost) return true;
+  return host.endsWith(`.${siteHost}`);
+}
+
 export function storeOf(stores: unknown, tabId: number): string | null {
   if (!Array.isArray(stores)) return null;
-  const matching = stores.filter(
+  const matching = (stores as unknown[]).filter(
     (store) =>
       store &&
       typeof store === "object" &&

@@ -3,7 +3,12 @@
 // the sender and the open page before it saves a choice or sweeps.
 import browser from "./browser.js";
 import { classify } from "./cookie-db.js";
-import { ownFields, pageOf, storeOf } from "./page.js";
+import {
+  isPartitioned,
+  ownFields,
+  pageOf,
+  storeOf,
+} from "./page.js";
 import {
   choiceFor,
   cookieKey,
@@ -64,7 +69,7 @@ async function checkPage(msg: UnknownRecord): Promise<PageCheck> {
   } catch {
     return "error";
   }
-  let tab;
+  let tab: Unchecked<chrome.tabs.Tab> | undefined;
   try {
     tab = await browser.tabs.get(msg.tabId as number);
   } catch {
@@ -83,12 +88,13 @@ async function checkPage(msg: UnknownRecord): Promise<PageCheck> {
   return "ok";
 }
 
-browser.cookies.onChanged.addListener(async ({ cookie, removed, cause }) => {
+browser.cookies.onChanged.addListener(async ({ cookie, removed, cause }: SafeCookieChange) => {
   // Only act when a cookie is freshly written. Ignore removal events and
   // non-explicit causes to avoid loops.
   if (removed) return;
   if (cause && cause !== "explicit") return;
   if (typeof cookie?.storeId !== "string" || !cookie.storeId) return;
+  if (isPartitioned(cookie)) return;
 
   const info = classify(cookie);
   const place = { storeId: cookie.storeId, key: cookieKey(cookie) };
@@ -156,7 +162,7 @@ async function sweep(msg: UnknownRecord, sender: UnknownRecord): Promise<SweepAn
   if (!isExplicitRefuse(state)) return zeroResult();
 
   const result = zeroResult();
-  let all;
+  let all: SafeCookie[];
   try {
     all = await browser.cookies.getAll({ storeId });
   } catch {
@@ -164,6 +170,7 @@ async function sweep(msg: UnknownRecord, sender: UnknownRecord): Promise<SweepAn
   }
   for (const cookie of all) {
     if (!cookie || cookie.storeId !== storeId) continue;
+    if (isPartitioned(cookie)) continue;
     if (!covers(host as string, cookie)) continue;
     const info = classify(cookie);
     if (info.category !== category) continue;

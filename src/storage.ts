@@ -350,12 +350,12 @@ export function decisionFor(
 function hasAcknowledgement(
   state: SavedState,
   origin: Choice["origin"],
-  place: { storeId: string; key: string },
+  place: { storeId?: unknown; key?: unknown },
   category: Category
 ): boolean {
   if (origin === "site") {
-    const store = ownValue(state && state.siteChoiceAcks, place.storeId);
-    const siteAcks = ownValue(store, place.key);
+    const store = ownValue(state && state.siteChoiceAcks, place.storeId as string);
+    const siteAcks = ownValue(store, place.key as string);
     return (
       Boolean(siteAcks) &&
       typeof siteAcks === "object" &&
@@ -406,7 +406,7 @@ export function decide(
 
   const explicit = origin === "site" || origin === "global";
   const acknowledged =
-    explicit && hasAcknowledgement(state, origin, place as { storeId: string; key: string }, category);
+    explicit && hasAcknowledgement(state, origin, place, category);
 
   if (source === "exact" || source === "vendor") {
     return { action: "delete", origin, reason: "confirmed" };
