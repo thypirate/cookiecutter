@@ -1,7 +1,13 @@
 import browser from "./browser.js";
 import { CATEGORIES, classify } from "./cookie-db.js";
 import { describeCookie } from "./ai.js";
-import { ownFields, pageOf, storeOf } from "./page.js";
+import {
+  isOwnPartition,
+  isPartitioned,
+  ownFields,
+  pageOf,
+  storeOf,
+} from "./page.js";
 import {
   getState,
   setAutoReject,
@@ -139,6 +145,11 @@ function keptNoteText(reason, count) {
   if (reason === "domain-guess") {
     return `${count} ${stays}: we only guessed from the company’s domain.`;
   }
+  if (reason === "partitioned") {
+    return count === 1
+      ? "1 stays: the browser keeps it separately for this site, and we cannot delete it yet."
+      : `${count} stay: the browser keeps them separately for this site, and we cannot delete them yet.`;
+  }
   return `${count} ${stays}: we are not sure what ${
     count === 1 ? "it is" : "they are"
   }.`;
@@ -211,6 +222,10 @@ function render(host, storeId, state, groups, page) {
       const counts = new Map();
       for (const row of rows) {
         if (row.choice.decision !== "refuse") continue;
+        if (isPartitioned(row.cookie) && row.decision.action === "delete") {
+          counts.set("partitioned", (counts.get("partitioned") || 0) + 1);
+          continue;
+        }
         if (row.decision.action !== "keep") continue;
         counts.set(
           row.decision.reason,
@@ -427,12 +442,13 @@ async function refresh() {
     savedAutoReject = Boolean(state.autoReject);
     $autoReject.checked = savedAutoReject;
     $autoReject.disabled = false;
-    const all = await browser.cookies.getAll({ storeId });
+    const all = await browser.cookies.getAll({ storeId, partitionKey: {} });
     cookies = all.filter(
       (cookie) =>
         cookie &&
         cookie.storeId === storeId &&
-        covers(host, cookie)
+        covers(host, cookie) &&
+        (!isPartitioned(cookie) || isOwnPartition(page, cookie))
     );
   } catch {
     $content.innerHTML = `<p class="hint">Could not check the cookies. Try again.</p>`;

@@ -1,6 +1,6 @@
 # 🛡️ Cookie Cutter
 
-A cross-browser (Chrome / Edge / Brave / Firefox) extension focused on
+A Chrome, Edge and Brave extension focused on
 **cookies, cookie banners, and privacy notices** — it reads the cookies a site
 sets, explains each one in plain language, lets you approve or refuse them by
 category (Necessary cookies always stay; refused cookies are deleted only when
@@ -17,7 +17,7 @@ site's own cookie-consent banner**.
 |-------|------|
 | [`src/cookie-db.js`](src/cookie-db.js) | Knowledge base + heuristics that map cookie names to a category and a plain-language description. |
 | [`src/storage.js`](src/storage.js) | Persists your global policy, per-site overrides and the auto-reject switch; resolves the effective decision for a cookie. |
-| [`src/background.js`](src/background.js) | Service worker. Watches `cookies.onChanged` and removes only refused cookies that are recognised or whose warning you confirmed (Necessary always stays). When you confirm Refuse it cleans up that site’s existing cookies in that category. Allow and the auto-reject switch delete nothing. Before every removal it rereads the saved choices. It stops if this site is no longer refused, and skips any cookie it may no longer delete. If it cannot read the state or cookies, its answer carries `error: true`. |
+| [`src/background.js`](src/background.js) | Service worker. Watches `cookies.onChanged` and removes only refused cookies that are recognised or whose warning you confirmed (Necessary cookies, and cookies that the browser keeps separately, always stay). When you confirm Refuse it cleans up that site’s existing cookies in that category. Allow and the auto-reject switch delete nothing. Before every removal it rereads the saved choices. It stops if this site is no longer refused, and skips any cookie it may no longer delete. If it cannot read the state or cookies, its answer carries `error: true`. |
 | [`src/banner-db.js`](src/banner-db.js) | ~7,700 cookie-banner / privacy-notice hide selectors derived from the **EasyList Cookie List**. |
 | [`src/content.js`](src/content.js) | Content script that rejects cookie banners. It clicks a paired vendor reject button inside its own container, or an ordinary button only when its whole label is an allowed reject label and the surrounding panel clearly is a cookie-banner panel. When unsure it does not click. It runs only while the tab is visible; after 8 visible seconds with nothing clickable it hides known banners using `banner-db.js`. Toggle in the popup. |
 | [`src/popup.js`](src/popup.js) | The popup: lists the current site's cookies grouped by category with Allow / Refuse toggles. |
@@ -48,8 +48,9 @@ the same rule, and company-domain guesses always stay.
 2. **Clean up cookies** — when a category is refused, recognised cookies
    (exact names and confirmed vendor names) are deleted by the
    `cookies.onChanged` watcher. Confirming Refuse also cleans up that site’s
-   existing cookies in that category. Allow and the auto-reject switch delete
-   nothing. The sweep rereads the saved choices before every removal. It stops if this
+   existing cookies in that category. Cookies that the browser keeps separately
+   for one site are only listed. They stay for now. Allow and the auto-reject
+   switch delete nothing. The sweep rereads the saved choices before every removal. It stops if this
    site is no longer refused, and skips any cookie it may no longer delete.
    The warning is skipped only when every address the choice covers already
    has a saved Refuse for that category and its own confirmation. Before it
@@ -81,10 +82,9 @@ selectors in `src/banner-db.js` are licensed under
 
 ## Load it locally
 
-**Chrome / Edge / Brave** — `chrome://extensions` → enable *Developer mode* →
-*Load unpacked* → select this folder.
+**Chrome / Edge / Brave** — needs version 130 or newer. `chrome://extensions` →
+enable *Developer mode* → *Load unpacked* → select this folder.
 
-**Firefox** — `about:debugging#/runtime/this-firefox` → *Load Temporary
-Add-on* → pick `manifest.json`.
+**Firefox** is not supported yet.
 
 > Icons in `src/icons/` are solid-color placeholders — swap them for real art.

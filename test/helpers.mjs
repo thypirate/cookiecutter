@@ -128,6 +128,23 @@ const api = {
       if (details && details.storeId !== undefined) {
         list = list.filter((c) => c.storeId === details.storeId);
       }
+      const hasKey =
+        Boolean(details) &&
+        Object.prototype.hasOwnProperty.call(details, "partitionKey") &&
+        details.partitionKey !== undefined;
+      if (hasKey) {
+        const key = details.partitionKey;
+        const empty =
+          key !== null &&
+          typeof key === "object" &&
+          !Array.isArray(key) &&
+          Object.keys(key).length === 0;
+        if (!empty) throw new Error("unsupported partitionKey in test helper");
+      } else {
+        list = list.filter(
+          (c) => c.partitionKey === undefined || c.partitionKey === null
+        );
+      }
       return Promise.resolve(list);
     },
     getAllCookieStores: () => {
@@ -148,10 +165,15 @@ const api = {
       // Match the specific cookie by name + host, like the real API — not just
       // by name (two sites can set a cookie of the same name).
       const host = url ? new URL(url).hostname : null;
+      const ordinaryOnly =
+        details.partitionKey === undefined || details.partitionKey === null;
       const matches = (c) =>
         c.name === name &&
         (!host || c.domain.replace(/^\./, "") === host) &&
-        (storeId === undefined || c.storeId === storeId);
+        (storeId === undefined || c.storeId === storeId) &&
+        (!ordinaryOnly ||
+          c.partitionKey === undefined ||
+          c.partitionKey === null);
       if (!mock.cookies.some(matches)) return Promise.resolve(null);
       mock.cookies = mock.cookies.filter((c) => !matches(c));
       mock.removed.push(name);

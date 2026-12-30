@@ -26,6 +26,38 @@ export function pageOf(tab) {
   };
 }
 
+export function isPartitioned(cookie) {
+  if (!cookie || typeof cookie !== "object") return false;
+  const key = cookie.partitionKey;
+  return key !== undefined && key !== null;
+}
+
+export function isOwnPartition(page, cookie) {
+  if (!page || typeof page !== "object") return false;
+  const scheme = page.scheme;
+  const host = page.host;
+  if (scheme !== "http" && scheme !== "https") return false;
+  if (typeof host !== "string" || !host) return false;
+  if (!isPartitioned(cookie)) return false;
+  const key = cookie.partitionKey;
+  if (typeof key !== "object" || Array.isArray(key)) return false;
+  if (!Object.prototype.hasOwnProperty.call(key, "hasCrossSiteAncestor")) {
+    return false;
+  }
+  if (key.hasCrossSiteAncestor !== false) return false;
+  if (!Object.prototype.hasOwnProperty.call(key, "topLevelSite")) {
+    return false;
+  }
+  const topLevelSite = key.topLevelSite;
+  if (typeof topLevelSite !== "string") return false;
+  const prefix = `${scheme}://`;
+  if (!topLevelSite.startsWith(prefix)) return false;
+  const siteHost = topLevelSite.slice(prefix.length);
+  if (!siteHost) return false;
+  if (host === siteHost) return true;
+  return host.endsWith(`.${siteHost}`);
+}
+
 export function storeOf(stores, tabId) {
   if (!Array.isArray(stores)) return null;
   const matching = stores.filter(

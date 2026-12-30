@@ -3,7 +3,12 @@
 // the sender and the open page before it saves a choice or sweeps.
 import browser from "./browser.js";
 import { classify } from "./cookie-db.js";
-import { ownFields, pageOf, storeOf } from "./page.js";
+import {
+  isPartitioned,
+  ownFields,
+  pageOf,
+  storeOf,
+} from "./page.js";
 import {
   choiceFor,
   cookieKey,
@@ -87,6 +92,7 @@ browser.cookies.onChanged.addListener(async ({ cookie, removed, cause }) => {
   if (removed) return;
   if (cause && cause !== "explicit") return;
   if (typeof cookie?.storeId !== "string" || !cookie.storeId) return;
+  if (isPartitioned(cookie)) return;
 
   const info = classify(cookie);
   const place = { storeId: cookie.storeId, key: cookieKey(cookie) };
@@ -162,6 +168,7 @@ async function sweep(msg, sender) {
   }
   for (const cookie of all) {
     if (!cookie || cookie.storeId !== storeId) continue;
+    if (isPartitioned(cookie)) continue;
     if (!covers(host, cookie)) continue;
     const info = classify(cookie);
     if (info.category !== category) continue;
