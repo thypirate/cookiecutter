@@ -328,6 +328,20 @@ function walkShippingSources(dir = "src") {
   return out.sort();
 }
 
+function walkFiles(dir = "") {
+  const out = [];
+  const entries = readdirSync(path.join(ROOT, dir));
+  for (const entry of entries) {
+    const rel = path.posix.join(dir, entry);
+    if (statSync(path.join(ROOT, rel)).isDirectory()) {
+      out.push(...walkFiles(rel));
+    } else {
+      out.push(rel);
+    }
+  }
+  return out.sort();
+}
+
 // ── Manifest and CSP ─────────────────────────────────────────────────────────
 test("manifest keeps only cookies, storage and existing host access", () => {
   assert.deepEqual(manifest.permissions, ["cookies", "storage"]);
@@ -403,6 +417,19 @@ test("packaged paths resolve and match the expected extension files", () => {
   for (const source of walkShippingSources()) {
     assert.ok(packaged.has(source), `shipped source is packaged: ${source}`);
   }
+});
+
+test("dist holds exactly the expected build files", () => {
+  assert.deepEqual(walkFiles(), [
+    ...EXPECTED_PACKAGED,
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "manifest.json",
+  ].sort());
+});
+
+test("content build stays a plain script", () => {
+  assert.doesNotMatch(read("src/content.js"), /^\s*(?:import|export)\b/m);
 });
 
 test("shipped JS, HTML and CSS contain no network or privacy escape sinks", () => {

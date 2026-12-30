@@ -15,13 +15,13 @@ site's own cookie-consent banner**.
 
 | Piece | Role |
 |-------|------|
-| [`src/cookie-db.js`](src/cookie-db.js) | Knowledge base + heuristics that map cookie names to a category and a plain-language description. |
-| [`src/storage.js`](src/storage.js) | Persists your global policy, per-site overrides and the auto-reject switch; resolves the effective decision for a cookie. |
-| [`src/background.js`](src/background.js) | Service worker. Watches `cookies.onChanged` and removes only refused cookies that are recognised or whose warning you confirmed (Necessary always stays). When you confirm Refuse it cleans up that site’s existing cookies in that category. Allow and the auto-reject switch delete nothing. Before every removal it rereads the saved choices. It stops if this site is no longer refused, and skips any cookie it may no longer delete. If it cannot read the state or cookies, its answer carries `error: true`. |
+| [`src/cookie-db.ts`](src/cookie-db.ts) | Knowledge base + heuristics that map cookie names to a category and a plain-language description. |
+| [`src/storage.ts`](src/storage.ts) | Persists your global policy, per-site overrides and the auto-reject switch; resolves the effective decision for a cookie. |
+| [`src/background.ts`](src/background.ts) | Service worker. Watches `cookies.onChanged` and removes only refused cookies that are recognised or whose warning you confirmed (Necessary always stays). When you confirm Refuse it cleans up that site’s existing cookies in that category. Allow and the auto-reject switch delete nothing. Before every removal it rereads the saved choices. It stops if this site is no longer refused, and skips any cookie it may no longer delete. If it cannot read the state or cookies, its answer carries `error: true`. |
 | [`src/banner-db.js`](src/banner-db.js) | ~7,700 cookie-banner / privacy-notice hide selectors derived from the **EasyList Cookie List**. |
-| [`src/content.js`](src/content.js) | Content script that rejects cookie banners. It clicks a paired vendor reject button inside its own container, or an ordinary button only when its whole label is an allowed reject label and the surrounding panel clearly is a cookie-banner panel. When unsure it does not click. It runs only while the tab is visible; after 8 visible seconds with nothing clickable it hides known banners using `banner-db.js`. Toggle in the popup. |
-| [`src/popup.js`](src/popup.js) | The popup: lists the current site's cookies grouped by category with Allow / Refuse toggles. |
-| [`src/ai.js`](src/ai.js) | **Placeholder** AI assist for naming *unidentified* cookies. Always returns `null` and makes no network call. |
+| [`src/content.ts`](src/content.ts) | Content script that rejects cookie banners. It clicks a paired vendor reject button inside its own container, or an ordinary button only when its whole label is an allowed reject label and the surrounding panel clearly is a cookie-banner panel. When unsure it does not click. It runs only while the tab is visible; after 8 visible seconds with nothing clickable it hides known banners using `banner-db.js`. Toggle in the popup. |
+| [`src/popup.ts`](src/popup.ts) | The popup: lists the current site's cookies grouped by category with Allow / Refuse toggles. |
+| [`src/ai.ts`](src/ai.ts) | **Placeholder** AI assist for naming *unidentified* cookies. Always returns `null` and makes no network call. |
 
 ## Categories
 
@@ -81,10 +81,13 @@ selectors in `src/banner-db.js` are licensed under
 
 ## Load it locally
 
+Run `npm run build` first. The compiler writes the loadable extension to
+`dist/`.
+
 **Chrome / Edge / Brave** — `chrome://extensions` → enable *Developer mode* →
-*Load unpacked* → select this folder.
+*Load unpacked* → select `dist/`.
 
 **Firefox** — `about:debugging#/runtime/this-firefox` → *Load Temporary
-Add-on* → pick `manifest.json`.
+Add-on* → pick `dist/manifest.json`.
 
 > Icons in `src/icons/` are solid-color placeholders — swap them for real art.

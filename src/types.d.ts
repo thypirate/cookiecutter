@@ -1,0 +1,112 @@
+type Category =
+  | "necessary"
+  | "functional"
+  | "analytics"
+  | "advertising"
+  | "social"
+  | "unknown";
+
+type Source = "exact" | "vendor" | "pattern" | "domain" | "unknown";
+
+type Decision = "allow" | "refuse";
+type UnknownRecord = Record<string, unknown>;
+
+type Classification = {
+  category: Category;
+  desc: string;
+  owner: string | null;
+  intrusive: boolean;
+  source: Source;
+  inferred: boolean;
+  ai?: boolean;
+};
+
+type DecisionInfo = Omit<Classification, "source" | "inferred"> & {
+  source?: Source;
+  inferred?: boolean;
+};
+
+type SafeCookie = Omit<chrome.cookies.Cookie, "value">;
+
+type HostPlace = {
+  storeId: string;
+  host: string;
+};
+
+type KeyPlace = {
+  storeId: string;
+  key: string | null;
+};
+
+type Page = {
+  tabId: number;
+  scheme: "http" | "https";
+  host: string;
+};
+
+type PolicyMap = Partial<Record<Category, Decision>>;
+type AcknowledgementMap = Partial<Record<Category, true>>;
+type SitePolicyMap = Record<string, Record<string, PolicyMap>>;
+type SiteAcknowledgementMap = Record<string, Record<string, AcknowledgementMap>>;
+
+type SavedState = {
+  policy: Record<string, unknown>;
+  storedPolicy: Record<string, unknown>;
+  siteChoices: Record<string, unknown>;
+  siteChoiceAcks: Record<string, unknown>;
+  policyAcks: Record<string, unknown>;
+  autoReject: unknown;
+};
+
+type Choice = {
+  decision: Decision | undefined;
+  origin: "site" | "global" | "default";
+};
+
+type DecisionOutcome = {
+  action: "keep" | "delete";
+  origin: "site" | "global" | "default";
+  reason:
+    | "unknown-site"
+    | "unknown-category"
+    | "necessary"
+    | "allowed"
+    | "unknown-source"
+    | "unknown-decision"
+    | "confirmed"
+    | "name-guess"
+    | "domain-guess"
+    | "unidentified";
+};
+
+type ChooseMessage = Page & {
+  type: "choose";
+  storeId: string;
+  category: Category;
+  decision: Decision;
+  acknowledge: boolean;
+};
+
+type SweepMessage = Page & {
+  type: "sweep";
+  storeId: string;
+  category: Category;
+};
+
+type ChooseAnswer =
+  | {
+      ok: true;
+    }
+  | {
+      ok: false;
+      error?: string;
+      needsWarning?: true;
+    };
+
+type SweepAnswer = {
+  removed: number;
+  kept: number;
+  failed: number;
+  error?: true;
+  pageChanged?: true;
+};

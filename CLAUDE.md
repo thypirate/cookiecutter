@@ -11,15 +11,21 @@ Your role is to plan. Freebuff or OpenCode implements; the handoff names which o
 ## Commands
 
 ```bash
-npm test                                            # all tests; no install needed
-node --test test/banner.test.mjs                    # one file
-node --test --test-name-pattern="sweep" test/*.mjs  # tests that match a name
-./secret-check.sh .                                 # one known false hit, see AGENTS.md
+npm ci --ignore-scripts                                     # install once
+npm run build                                               # build dist/
+npm run typecheck                                           # check TypeScript
+npm test                                                    # build, then run all tests
+npm run build && node --test test/banner.test.mjs           # build, then run one file
+npm run build && node --test --test-name-pattern="sweep" test/*.mjs
+./secret-check.sh .                                         # one known false hit
 ```
 
-There are no dependencies, no build step and no linter. The browser loads this folder as it is.
+Build before running a test file directly. The browser loads `dist/`, not the
+project folder.
 
-To load it by hand, open `chrome://extensions`, turn on Developer mode, choose "Load unpacked" and pick this folder. Reload the extension after a change, then reload the page.
+To load it by hand, run `npm run build`. Then open `chrome://extensions`, turn
+on Developer mode, choose "Load unpacked" and pick `dist/`. Reload the
+extension after a build, then reload the page.
 
 ## Architecture
 
@@ -27,20 +33,21 @@ Manifest V3. There are three separate contexts:
 
 | Context | Files | Module type |
 |---|---|---|
-| Service worker | `src/background.js` | ES module |
-| Popup | `src/popup.html`, `src/popup.js`, `src/popup.css` | ES module |
-| Shared by worker and popup | `src/page.js` | ES module |
-| Every page and frame | `src/banner-db.js`, then `src/content.js` | Classic scripts. `import` does not work here. |
+| Service worker | `src/background.ts` | ES module |
+| Popup | `src/popup.html`, `src/popup.ts`, `src/popup.css` | ES module |
+| Shared by worker and popup | `src/page.ts` | ES module |
+| Every page and frame | `src/banner-db.js`, then `src/content.ts` | Classic scripts. `import` does not work here. |
+| Shared types | `src/types.d.ts`, `src/globals.d.ts` | Types only |
 
-**Cookies:** `cookies.onChanged` → `classify()` in `src/cookie-db.js` → `decide()` in `src/storage.js` → delete only when it says to. Each cookie is decided with its own key (`cookieKey(cookie)`) and its own store. The popup only asks. It keeps the page it shows (`pageOf`) and sends `{type: "choose", tabId, storeId, scheme, host, category, decision, acknowledge}` or `{type: "sweep", tabId, storeId, scheme, host, category}`; it never reads the tab again for a click. The worker checks the popup sender first, then the page: `getAllCookieStores()` first and `tabs.get(tabId)` last. The tab must be active, not private (`incognito` false), HTTP(S), on the same scheme and host, and listed by exactly one store — the one in the message. A save runs `setSitePolicy()` in the worker, which derives the keys; `acknowledge` counts only when it is exactly `true`. A sweep keeps its store, host and category checks, then does the page check before it reads any choice or cookie, checks the host key choice, and reads only that store. Necessary cookies and domain guesses are never deleted. A name guess or unknown cookie is deleted only after an explicit Refuse with a saved acknowledgement in the same scope. A default Refuse never deletes in a sweep.
+**Cookies:** `cookies.onChanged` → `classify()` in `src/cookie-db.ts` → `decide()` in `src/storage.ts` → delete only when it says to. Each cookie is decided with its own key (`cookieKey(cookie)`) and its own store. The popup only asks. It keeps the page it shows (`pageOf`) and sends `{type: "choose", tabId, storeId, scheme, host, category, decision, acknowledge}` or `{type: "sweep", tabId, storeId, scheme, host, category}`; it never reads the tab again for a click. The worker checks the popup sender first, then the page: `getAllCookieStores()` first and `tabs.get(tabId)` last. The tab must be active, not private (`incognito` false), HTTP(S), on the same scheme and host, and listed by exactly one store — the one in the message. A save runs `setSitePolicy()` in the worker, which derives the keys; `acknowledge` counts only when it is exactly `true`. A sweep keeps its store, host and category checks, then does the page check before it reads any choice or cookie, checks the host key choice, and reads only that store. Necessary cookies and domain guesses are never deleted. A name guess or unknown cookie is deleted only after an explicit Refuse with a saved acknowledgement in the same scope. A default Refuse never deletes in a sweep.
 
 **`classify()`** tries scoped exact names, `KNOWN` (exact name), protected rules, vendor rules, loose name rules, then `DOMAINS`, else unknown. Every result carries `source` (`exact`, `vendor`, `pattern`, `domain` or `unknown`) and `inferred` (true only for `pattern` and `domain`).
 
-**Banners:** `src/content.js` tries `REJECT_SELECTORS`, then button text, for 8 seconds. After that it hides known banners, using `globalThis.__CG_EASYLIST_HIDE` from `src/banner-db.js`. Hiding a banner does not reject anything.
+**Banners:** `src/content.ts` tries `REJECT_SELECTORS`, then button text, for 8 seconds. After that it hides known banners, using `globalThis.__CG_EASYLIST_HIDE` from `src/banner-db.js`. Hiding a banner does not reject anything.
 
 **Storage** (`storage.local`): `policy` (per category), `siteChoices[storeId][key][category]` (per site key, wins over `policy`), `policyAcks` (global warning acknowledgements per category), `siteChoiceAcks[storeId][key][category]` (site warning acknowledgements), `autoReject`. Keys come from `siteKeys(host)`; `covers(host, cookie)` decides whether a cookie belongs to a host. Old `sites` and `siteAcks` are never read.
 
-`src/ai.js` is a stub that returns `null`. `ARCHITECTURE.md` has the long explanation of each file.
+`src/ai.ts` is a stub that returns `null`. `ARCHITECTURE.md` has the long explanation of each file.
 
 ## Traps
 
@@ -55,8 +62,8 @@ Manifest V3. There are three separate contexts:
 
 ## Conventions
 
-- Plain JavaScript with no runtime dependencies.
-- Import `browser` from `src/browser.js` in modules. Do not use `chrome.*` directly.
+- TypeScript source with no runtime dependencies. The local compiler writes JavaScript to `dist/`.
+- Import `browser` from `src/browser.ts` in modules. Do not use `chrome.*` directly.
 - Keep the version the same in `manifest.json` and `package.json`.
 - Each new selector or cookie rule needs one test that it matches and one that it leaves a similar, harmless case alone.
 - Update `README.md` and `ARCHITECTURE.md` when behaviour changes.

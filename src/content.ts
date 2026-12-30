@@ -8,6 +8,24 @@
 // Plain (non-module) content script: use the chrome/browser global directly.
 (function () {
   "use strict";
+  type Root = Document | ShadowRoot;
+  type DomNode = Node & {
+    data?: string;
+    disabled?: boolean;
+    host?: Element;
+    inert?: boolean;
+    shadowRoot?: ShadowRoot | null;
+  };
+  type VendorRule = {
+    id: string;
+    buttons: string[];
+    containers: string[];
+  };
+  type Candidate = {
+    el: HTMLElement;
+    vendorIds: Set<string>;
+    strict: boolean;
+  };
   const api = globalThis.browser ?? globalThis.chrome;
 
   // Each vendor's own reject buttons and the container they belong in.
@@ -174,16 +192,16 @@
     "tab",
   ]);
 
-  function safeQueryAll(root, selector) {
+  function safeQueryAll(root: Root | HTMLElement | null | undefined, selector: string): HTMLElement[] {
     try {
       if (!root || typeof root.querySelectorAll !== "function") return [];
-      return Array.from(root.querySelectorAll(selector));
+      return Array.from(root.querySelectorAll(selector)) as HTMLElement[];
     } catch {
       return [];
     }
   }
 
-  function matchesSelector(el, selector) {
+  function matchesSelector(el: HTMLElement | null | undefined, selector: string): boolean {
     if (!el || typeof el.matches !== "function") return false;
     try {
       return el.matches(selector);
@@ -192,40 +210,40 @@
     }
   }
 
-  function matchesAny(el, selectors) {
+  function matchesAny(el: HTMLElement, selectors: string[]): boolean {
     for (const selector of selectors) {
       if (matchesSelector(el, selector)) return true;
     }
     return false;
   }
 
-  function isElement(node) {
-    return Boolean(node) && node.nodeType === 1;
+  function isElement(node: unknown): node is HTMLElement {
+    return Boolean(node) && (node as Node).nodeType === 1;
   }
 
-  function parentOf(node) {
+  function parentOf(node: Node | null | undefined): DomNode | null {
     if (!node) return null;
-    if (node.parentNode) return node.parentNode;
-    if (node.host) return node.host;
+    if (node.parentNode) return node.parentNode as DomNode;
+    if ((node as ShadowRoot).host) return (node as ShadowRoot).host as DomNode;
     return null;
   }
 
-  function tagOf(el) {
+  function tagOf(el: HTMLElement): string {
     return (el.localName || el.tagName || "").toLowerCase();
   }
 
-  function attr(el, name) {
+  function attr(el: HTMLElement | null | undefined, name: string): string | null {
     if (!el || typeof el.getAttribute !== "function") return null;
     return el.getAttribute(name);
   }
 
-  function hasAttr(el, name) {
+  function hasAttr(el: HTMLElement | null | undefined, name: string): boolean {
     return Boolean(
       el && typeof el.hasAttribute === "function" && el.hasAttribute(name)
     );
   }
 
-  function computedStyleOf(el) {
+  function computedStyleOf(el: HTMLElement): CSSStyleDeclaration | null {
     try {
       return typeof getComputedStyle === "function" ? getComputedStyle(el) : null;
     } catch {
@@ -233,7 +251,7 @@
     }
   }
 
-  function isHiddenByStyle(el) {
+  function isHiddenByStyle(el: HTMLElement | null | undefined): boolean {
     if (!el) return true;
     if (el.hidden || hasAttr(el, "hidden") || el.inert || hasAttr(el, "inert")) {
       return true;
@@ -250,12 +268,12 @@
     return false;
   }
 
-  function isVisibleInTree(el, requireRects) {
-    let node = el;
+  function isVisibleInTree(el: HTMLElement, requireRects: boolean): boolean {
+    let node: Node | null = el;
     while (node && node.nodeType !== 9) {
       if (isElement(node)) {
         if (isHiddenByStyle(node)) return false;
-        if (node !== el && (node.disabled || hasAttr(node, "disabled"))) {
+        if (node !== el && ((node as HTMLButtonElement).disabled || hasAttr(node, "disabled"))) {
           return false;
         }
       }
@@ -301,7 +319,7 @@
     return true;
   }
 
-  function isInteractive(el) {
+  function isInteractive(el: HTMLElement): boolean {
     if (!isElement(el)) return false;
     if (INTERACTIVE_TAGS.has(tagOf(el))) return true;
     const role = (attr(el, "role") || "").trim().toLowerCase();
@@ -310,7 +328,7 @@
     return false;
   }
 
-  function hasInteractiveAncestor(el) {
+  function hasInteractiveAncestor(el: HTMLElement): boolean {
     let node = parentOf(el);
     while (node && node.nodeType !== 9) {
       if (isElement(node) && isInteractive(node)) return true;
@@ -319,7 +337,7 @@
     return false;
   }
 
-  function hasAncestorTag(el, tag) {
+  function hasAncestorTag(el: HTMLElement, tag: string): boolean {
     let node = parentOf(el);
     while (node && node.nodeType !== 9) {
       if (isElement(node) && tagOf(node) === tag) return true;
@@ -328,18 +346,18 @@
     return false;
   }
 
-  function hasFormOwner(el) {
-    if (el && el.form) return true;
+  function hasFormOwner(el: HTMLElement): boolean {
+    if (el && (el as HTMLInputElement).form) return true;
     if (hasAttr(el, "form")) return true;
     return hasAncestorTag(el, "form");
   }
 
-  function stripFragment(value) {
+  function stripFragment(value: string): string {
     const index = value.indexOf("#");
     return index === -1 ? value : value.slice(0, index);
   }
 
-  function isSafeAnchor(el) {
+  function isSafeAnchor(el: HTMLElement): boolean {
     const rawLink = attr(el, "href");
     if (rawLink !== null) {
       if (rawLink !== "#") return false;
@@ -357,13 +375,13 @@
     return true;
   }
 
-  function checkControl(el, allowAnchor) {
+  function checkControl(el: unknown, allowAnchor: boolean): boolean {
     if (!isElement(el)) return false;
     if (!isVisibleInTree(el, true)) return false;
     if (hasInteractiveAncestor(el)) return false;
     if (hasFormOwner(el)) return false;
     if (
-      el.disabled ||
+      (el as HTMLButtonElement).disabled ||
       hasAttr(el, "disabled") ||
       attr(el, "aria-disabled") === "true"
     ) {
@@ -397,7 +415,7 @@
     return false;
   }
 
-  function normalizeText(text) {
+  function normalizeText(text: unknown): string {
     if (typeof text !== "string") return "";
     return text
       .normalize("NFKC")
@@ -406,17 +424,17 @@
       .trim();
   }
 
-  function hasInvisibleChars(text) {
+  function hasInvisibleChars(text: unknown): boolean {
     if (typeof text !== "string") return false;
     if (/[\p{Cf}]/u.test(text)) return true;
     return /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(text);
   }
 
-  function visibleTextOf(el) {
+  function visibleTextOf(el: HTMLElement): string {
     if (!isElement(el)) return "";
     const tag = tagOf(el);
     if (tag === "input") {
-      const value = typeof el.value === "string" ? el.value : "";
+      const value = typeof (el as HTMLInputElement).value === "string" ? (el as HTMLInputElement).value : "";
       const attrValue = attr(el, "value");
       return value || attrValue || "";
     }
@@ -427,7 +445,7 @@
     return "";
   }
 
-  function getLabel(el) {
+  function getLabel(el: HTMLElement): string | null {
     const rawVisible = visibleTextOf(el);
     if (hasInvisibleChars(rawVisible)) return null;
     const norm = normalizeText(rawVisible);
@@ -447,17 +465,17 @@
     if (hasAttr(el, "aria-labelledby")) {
       const rawIds = attr(el, "aria-labelledby");
       if (hasInvisibleChars(rawIds)) return null;
-      const ids = rawIds.trim().split(/\s+/).filter(Boolean);
+      const ids = (rawIds as string).trim().split(/\s+/).filter(Boolean);
       if (!ids.length) return null;
-      const root = typeof el.getRootNode === "function" ? el.getRootNode() : document;
-      const parts = [];
+      const root = typeof el.getRootNode === "function" ? el.getRootNode() as Root : document;
+      const parts: string[] = [];
       for (const id of ids) {
         const ref =
           root && typeof root.getElementById === "function"
             ? root.getElementById(id)
             : null;
         if (!ref) return null;
-        const refText = visibleTextOf(ref);
+        const refText = visibleTextOf(ref as HTMLElement);
         if (hasInvisibleChars(refText)) return null;
         parts.push(refText);
       }
@@ -467,7 +485,7 @@
     return norm;
   }
 
-  function isControlLabelElement(el) {
+  function isControlLabelElement(el: HTMLElement): boolean {
     if (!isElement(el)) return false;
     const tag = tagOf(el);
     if (
@@ -487,7 +505,7 @@
     return false;
   }
 
-  function boundaryFlags(el) {
+  function boundaryFlags(el: HTMLElement) {
     if (!isElement(el)) return null;
     const tag = tagOf(el);
     if (tag === "html" || tag === "body") return null;
@@ -504,11 +522,11 @@
     return { dialog, fixed, hide, generic: dialog || fixed };
   }
 
-  function findBoundary(candidate) {
+  function findBoundary(candidate: HTMLElement) {
     let node = parentOf(candidate);
     while (node && node.nodeType !== 9) {
       if (node.nodeType === 11) {
-        if (!node.host) return null;
+        if (!(node as ShadowRoot).host) return null;
       } else if (isElement(node)) {
         const flags = boundaryFlags(node);
         if (flags) return { el: node, ...flags };
@@ -518,9 +536,9 @@
     return null;
   }
 
-  function collectCopyText(panel) {
-    const parts = [];
-    function visit(node, isPanelRoot) {
+  function collectCopyText(panel: HTMLElement): string {
+    const parts: string[] = [];
+    function visit(node: DomNode | null | undefined, isPanelRoot: boolean): void {
       if (!node) return;
       if (node.nodeType === 3) {
         const data =
@@ -533,11 +551,11 @@
         return;
       }
       if (node.nodeType !== 1) return;
-      if (isHiddenByStyle(node)) return;
+      if (isHiddenByStyle(node as HTMLElement)) return;
       if (!isPanelRoot) {
-        if (SKIP_COPY_TAGS.has(tagOf(node))) return;
-        if (isControlLabelElement(node)) return;
-        if (boundaryFlags(node)) return;
+        if (SKIP_COPY_TAGS.has(tagOf(node as HTMLElement))) return;
+        if (isControlLabelElement(node as HTMLElement)) return;
+        if (boundaryFlags(node as HTMLElement)) return;
       }
       if (node.shadowRoot) {
         visit(node.shadowRoot, false);
@@ -549,20 +567,20 @@
     return parts.join(" ");
   }
 
-  function hasPhrase(text, phrase) {
+  function hasPhrase(text: string, phrase: string): boolean {
     return new RegExp("\\b" + phrase + "\\b").test(text);
   }
 
-  function isAcceptChoiceControl(el) {
+  function isAcceptChoiceControl(el: HTMLElement): boolean {
     const tag = tagOf(el);
     if (tag === "button" || tag === "input" || tag === "a") return true;
     const role = (attr(el, "role") || "").trim().toLowerCase();
     return role === "button" || role === "link";
   }
 
-  function hasAcceptChoice(panel, candidate) {
+  function hasAcceptChoice(panel: HTMLElement, candidate: HTMLElement): boolean {
     let found = false;
-    function visit(node, isRoot) {
+    function visit(node: DomNode | null | undefined, isRoot: boolean): void {
       if (found || !node) return;
       if (node.nodeType === 3) return;
       if (node.nodeType === 11) {
@@ -573,18 +591,18 @@
         return;
       }
       if (node.nodeType !== 1) return;
-      if (isHiddenByStyle(node)) return;
-      if (!isRoot && boundaryFlags(node)) return;
-      if (node !== candidate && isAcceptChoiceControl(node)) {
+      if (isHiddenByStyle(node as HTMLElement)) return;
+      if (!isRoot && boundaryFlags(node as HTMLElement)) return;
+      if (node !== candidate && isAcceptChoiceControl(node as HTMLElement)) {
         if (
-          isVisibleInTree(node, true) &&
-          !node.disabled &&
-          !hasAttr(node, "disabled") &&
-          attr(node, "aria-disabled") !== "true" &&
+          isVisibleInTree(node as HTMLElement, true) &&
+          !(node as HTMLButtonElement).disabled &&
+          !hasAttr(node as HTMLElement, "disabled") &&
+          attr(node as HTMLElement, "aria-disabled") !== "true" &&
           !node.inert &&
-          !hasAttr(node, "inert")
+          !hasAttr(node as HTMLElement, "inert")
         ) {
-          const raw = visibleTextOf(node);
+          const raw = visibleTextOf(node as HTMLElement);
           if (!hasInvisibleChars(raw)) {
             const norm = normalizeText(raw);
             if (norm === "accept all" || norm === "accept all cookies") {
@@ -607,7 +625,7 @@
     return found;
   }
 
-  function hasStrictBannerEvidence(candidate) {
+  function hasStrictBannerEvidence(candidate: HTMLElement): boolean {
     const boundary = findBoundary(candidate);
     if (!boundary) return false;
     const copy = normalizeText(collectCopyText(boundary.el));
@@ -623,7 +641,7 @@
     );
   }
 
-  function vendorContainerFor(el, vendor) {
+  function vendorContainerFor(el: HTMLElement, vendor: VendorRule): boolean {
     let paired = false;
     let node = parentOf(el);
     while (node && node.nodeType !== 9) {
@@ -641,7 +659,7 @@
     return paired;
   }
 
-  function isVendorEligible(el, vendor) {
+  function isVendorEligible(el: HTMLElement, vendor: VendorRule): boolean {
     if (!vendorContainerFor(el, vendor)) return false;
     if (!checkControl(el, true)) return false;
     const norm = getLabel(el);
@@ -651,7 +669,7 @@
     return false;
   }
 
-  function isStrictEligible(el) {
+  function isStrictEligible(el: HTMLElement): boolean {
     const tag = tagOf(el);
     if (tag !== "button" && tag !== "input") return false;
     const norm = getLabel(el);
@@ -662,9 +680,9 @@
     return hasStrictBannerEvidence(el);
   }
 
-  function collectCandidates() {
-    const map = new Map();
-    const touch = (el) => {
+  function collectCandidates(): Candidate[] {
+    const map = new Map<HTMLElement, Candidate>();
+    const touch = (el: unknown) => {
       if (!isElement(el)) return null;
       let rec = map.get(el);
       if (!rec) {
@@ -696,7 +714,7 @@
     return Array.from(map.values());
   }
 
-  function isEligibleCandidate(rec) {
+  function isEligibleCandidate(rec: Candidate): boolean {
     if (rec.vendorIds.size > 0) {
       if (rec.vendorIds.size > 1) return false;
       const vendorId = rec.vendorIds.values().next().value;
@@ -709,7 +727,7 @@
   }
 
   // Walk the document and all open shadow roots.
-  function* allRoots(root) {
+  function* allRoots(root: Root): Generator<Root, void, unknown> {
     yield root;
     const hosts = root.querySelectorAll("*");
     for (const el of hosts) {
@@ -719,7 +737,7 @@
 
   let clickedOnce = false;
 
-  function clickReject() {
+  function clickReject(): boolean {
     if (clickedOnce) return false;
     const eligible = [];
     for (const rec of collectCandidates()) {
@@ -759,20 +777,20 @@
   ];
   const MAIN_CONTENT_TAGS = new Set(["html", "body", "main", "article"]);
 
-  function isProtectedNotice(el) {
+  function isProtectedNotice(el: HTMLElement): boolean {
     return isElement(el) && matchesAny(el, PROTECTED_NOTICE_SELECTORS);
   }
 
-  function isMainContent(el) {
+  function isMainContent(el: HTMLElement): boolean {
     if (!isElement(el)) return false;
     if (MAIN_CONTENT_TAGS.has(tagOf(el))) return true;
     return (attr(el, "role") || "").trim().toLowerCase() === "main";
   }
 
-  function subtreeMatches(root, predicate) {
+  function subtreeMatches(root: DomNode | null | undefined, predicate: (el: HTMLElement) => boolean): boolean {
     if (!root) return false;
     if (root.nodeType === 1) {
-      if (predicate(root)) return true;
+      if (predicate(root as HTMLElement)) return true;
       if (root.shadowRoot && subtreeMatches(root.shadowRoot, predicate)) {
         return true;
       }
@@ -783,11 +801,11 @@
     return false;
   }
 
-  function shouldSkipHide(el) {
+  function shouldSkipHide(el: HTMLElement): boolean {
     if (!isElement(el)) return true;
     if (isMainContent(el)) return true;
     if (subtreeMatches(el, isMainContent)) return true;
-    let node = el;
+    let node: DomNode | null = el;
     while (node && node.nodeType !== 9) {
       if (isElement(node) && isProtectedNotice(node)) return true;
       node = parentOf(node);
@@ -796,10 +814,10 @@
     return false;
   }
 
-  function hideKnownBanners() {
+  function hideKnownBanners(): boolean {
     if (clickedOnce) return false;
     let hid = false;
-    const seen = new Set();
+    const seen = new Set<HTMLElement>();
     for (const root of allRoots(document)) {
       for (const sel of [...HIDE_SELECTORS, ...EASYLIST_HIDE]) {
         let nodes;
@@ -827,14 +845,14 @@
   let initialReadDone = false;
   let initialOverrideSet = false;
   let initialOverrideValue = false;
-  let storageListener = null;
-  let visibilityListener = null;
+  let storageListener: ((changes: UnknownRecord, areaName: string) => void) | null = null;
+  let visibilityListener: EventListener | null = null;
   let runningVisible = false;
   let remainingVisible = TOTAL_VISIBLE_MS;
   let visibleSince = 0;
-  let observer = null;
-  let pollTimer = null;
-  let deadlineTimer = null;
+  let observer: MutationObserver | null = null;
+  let pollTimer: number | null = null;
+  let deadlineTimer: number | null = null;
 
   function clearVisibleWork() {
     if (observer) {
@@ -1014,7 +1032,7 @@
     ) {
       return;
     }
-    const change = changes.autoReject || {};
+    const change = (changes.autoReject as UnknownRecord) || {};
     const nextValue =
       change.newValue === undefined ? true : Boolean(change.newValue);
     if (!initialReadDone) {

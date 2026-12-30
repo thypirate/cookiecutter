@@ -13,9 +13,7 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "rootDir": ".",
-    "outDir": "dist",
-    "allowJs": true,
-    "checkJs": false
+    "outDir": "dist"
   },
   "include": ["src/**/*"],
   "exclude": ["src/banner-db.js"]

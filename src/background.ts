@@ -17,15 +17,17 @@ import {
 
 const POPUP_PATH = "src/popup.html";
 
-function zeroResult() {
+type PageCheck = "ok" | "changed" | "error";
+
+function zeroResult(): SweepAnswer {
   return { removed: 0, kept: 0, failed: 0 };
 }
 
-function errorResult(result = zeroResult()) {
+function errorResult(result: SweepAnswer = zeroResult()): SweepAnswer {
   return { ...result, error: true };
 }
 
-function isPopupSender(sender) {
+function isPopupSender(sender: UnknownRecord): boolean {
   if (!sender || sender.id !== browser.runtime.id) return false;
   if (typeof sender.url !== "string" || !sender.url) return false;
   const cut = sender.url.search(/[?#]/);
@@ -33,13 +35,13 @@ function isPopupSender(sender) {
   return address === browser.runtime.getURL(POPUP_PATH);
 }
 
-function urlForCookie(cookie) {
+function urlForCookie(cookie: SafeCookie): string {
   const host = cookie.domain.replace(/^\./, "");
   const protocol = cookie.secure ? "https" : "http";
   return `${protocol}://${host}${cookie.path || "/"}`;
 }
 
-async function removeCookie(cookie) {
+async function removeCookie(cookie: SafeCookie): Promise<"removed" | "failed"> {
   try {
     const details = await browser.cookies.remove({
       url: urlForCookie(cookie),
@@ -54,7 +56,7 @@ async function removeCookie(cookie) {
 
 // Read the stores first and the tab last, so the tab is fresh when it is
 // compared with the page the popup showed.
-async function checkPage(msg) {
+async function checkPage(msg: UnknownRecord): Promise<PageCheck> {
   if (!Number.isInteger(msg.tabId)) return "changed";
   let stores;
   try {
@@ -64,7 +66,7 @@ async function checkPage(msg) {
   }
   let tab;
   try {
-    tab = await browser.tabs.get(msg.tabId);
+    tab = await browser.tabs.get(msg.tabId as number);
   } catch {
     return "changed";
   }
@@ -102,7 +104,7 @@ browser.cookies.onChanged.addListener(async ({ cookie, removed, cause }) => {
   }
 });
 
-async function handleChoose(msg, sender) {
+async function handleChoose(msg: UnknownRecord, sender: UnknownRecord) {
   if (!isPopupSender(sender)) {
     return { ok: false, error: "not-allowed" };
   }
@@ -121,7 +123,7 @@ async function handleChoose(msg, sender) {
   }
 }
 
-async function sweep(msg, sender) {
+async function sweep(msg: UnknownRecord, sender: UnknownRecord): Promise<SweepAnswer> {
   if (!isPopupSender(sender)) return zeroResult();
   const { storeId, host, category } = msg;
   if (typeof storeId !== "string" || !storeId) return zeroResult();
@@ -135,7 +137,7 @@ async function sweep(msg, sender) {
   if (page !== "ok") return { ...zeroResult(), pageChanged: true };
 
   const ownPlace = { storeId, key: keys[0] };
-  const isExplicitRefuse = (currentState) => {
+  const isExplicitRefuse = (currentState: SavedState) => {
     const choice = choiceFor(currentState, ownPlace, category);
     return (
       (choice.origin === "site" || choice.origin === "global") &&
@@ -162,7 +164,7 @@ async function sweep(msg, sender) {
   }
   for (const cookie of all) {
     if (!cookie || cookie.storeId !== storeId) continue;
-    if (!covers(host, cookie)) continue;
+    if (!covers(host as string, cookie)) continue;
     const info = classify(cookie);
     if (info.category !== category) continue;
     const place = { storeId, key: cookieKey(cookie) };
@@ -200,7 +202,7 @@ async function sweep(msg, sender) {
   return result;
 }
 
-browser.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+browser.runtime.onMessage.addListener((msg: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => {
   const message = ownFields(msg);
   const safeSender = ownFields(sender);
   if (!message.type) return;

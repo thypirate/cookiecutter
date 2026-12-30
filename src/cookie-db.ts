@@ -15,6 +15,19 @@
 //   social      - embeds/trackers from social networks
 //   unknown     - couldn't be identified; kept by default unless refused
 
+type ClassificationRule = {
+  category: Category;
+  owner: string | null;
+  desc: string;
+};
+
+type VendorRule = ClassificationRule & {
+  match: (name: string, host: string, rawDomain: string) => boolean;
+};
+
+type PatternRule = readonly [RegExp, Category, string | null, string];
+type DomainRule = readonly [RegExp, string, Category];
+
 export const CATEGORIES = {
   necessary: {
     label: "Necessary",
@@ -46,7 +59,7 @@ export const CATEGORIES = {
     intrusive: false,
     blurb: "We couldn't identify this cookie, so it stays unless you explicitly refuse it.",
   },
-};
+} satisfies Record<Category, { label: string; intrusive: boolean; blurb: string }>;
 
 // Exact, well-known cookies. Keyed by exact name. { category, owner, desc }
 const KNOWN = {
@@ -152,7 +165,7 @@ const KNOWN = {
   MoodleSession: { category: "necessary", owner: null, desc: "Moodle — likely keeps you logged in during your visit." },
   remember_me: { category: "necessary", owner: null, desc: "Likely keeps you signed in between visits." },
   woocommerce_items_in_cart: { category: "necessary", owner: null, desc: "WooCommerce — stores cart state." },
-};
+} satisfies Record<string, ClassificationRule>;
 
 // Scoped names only count on these hosts (exact or dot-boundary subdomain).
 const SCOPED_NAMES = {
@@ -167,7 +180,7 @@ const SCOPED_NAMES = {
   c_user: ["facebook.com", "facebook.net"],
   xs: ["facebook.com", "facebook.net"],
   ct0: ["x.com", "twitter.com", "t.co"],
-};
+} satisfies Record<string, string[]>;
 
 const SCOPED_EXACT = {
   IDE: {
@@ -220,7 +233,7 @@ const SCOPED_EXACT = {
     owner: "X Corp.",
     desc: "X/Twitter — session security.",
   },
-};
+} satisfies Record<string, ClassificationRule>;
 
 // Protected names: consent tools, security prefixes, session/login and CSRF.
 const PROTECTED_RULES = [
@@ -248,19 +261,19 @@ const PROTECTED_RULES = [
   [/csrf|xsrf|nonce/i, "necessary", null, "Security token (CSRF/XSRF protection)."],
   [/(^|[._:-])(sess|session|sid|auth|token|login|jwt)($|[._:-])/i, "necessary", null, "Likely a session or authentication cookie."],
   [/^(?:[a-zA-Z0-9]*[a-z0-9])?(?:Session|SessionId|SessionID|Auth|Token|Login)$|^(?:session|sess|auth|login)(?:Id|ID|Token|Key)$/, "necessary", null, "Likely a session or authentication cookie."],
-];
+] satisfies PatternRule[];
 
-function normalizeHost(host) {
+function normalizeHost(host: string): string {
   return (host || "").replace(/^\./, "").toLowerCase();
 }
 
-function hostMatches(host, domain) {
+function hostMatches(host: string, domain: string): boolean {
   const clean = normalizeHost(host);
   const target = String(domain || "").toLowerCase();
   return clean === target || clean.endsWith("." + target);
 }
 
-function hasOwn(obj, key) {
+function hasOwn<T extends object>(obj: T, key: PropertyKey): key is keyof T {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
@@ -423,7 +436,7 @@ const VENDOR_RULES = [
     owner: null,
     desc: "WordPress — keeps you logged in.",
   },
-];
+] satisfies VendorRule[];
 
 // Loose name rules: guesses, marked inferred.
 const LOOSE_RULES = [
@@ -433,7 +446,7 @@ const LOOSE_RULES = [
   [/twitter|_twq|guest_id/i, "social", "X Corp.", "X/Twitter — embedded-widget tracking."],
   [/segment|heap|plausible/i, "analytics", null, "Product-analytics platform."],
   [/(lang|locale|theme|currency|timezone|pref|consent|tz)/i, "functional", null, "Remembers a preference you set."],
-];
+] satisfies PatternRule[];
 
 // Setting-domain → { owner, category } fallback. Even when a cookie's NAME is
 // unrecognized, the host that set it usually reveals who it is.
@@ -474,10 +487,10 @@ const DOMAINS = [
   [/(^|\.)github\.com$|(^|\.)githubusercontent\.com$/i, "GitHub, Inc.", "necessary"],
   [/(^|\.)okta\.com$|(^|\.)auth0\.com$|(^|\.)onelogin\.com$/i, "Identity provider", "necessary"],
   [/(^|\.)apple\.com$|(^|\.)icloud\.com$/i, "Apple Inc.", "necessary"],
-];
+] satisfies DomainRule[];
 
 /** Look up the organization that owns a setting domain (or null). */
-export function ownerForDomain(host) {
+export function ownerForDomain(host: string): string | null {
   const clean = normalizeHost(host);
   for (const [re, owner] of DOMAINS) {
     if (re.test(clean)) return owner;
@@ -485,7 +498,12 @@ export function ownerForDomain(host) {
   return null;
 }
 
-function makeResult(rule, host, source, inferred) {
+function makeResult(
+  rule: ClassificationRule,
+  host: string,
+  source: Source,
+  inferred: boolean
+): Classification {
   const category = rule.category;
   return {
     category,
@@ -497,7 +515,7 @@ function makeResult(rule, host, source, inferred) {
   };
 }
 
-function unknownResult() {
+function unknownResult(): Classification {
   return {
     category: "unknown",
     owner: null,
@@ -508,7 +526,11 @@ function unknownResult() {
   };
 }
 
-function patternMatch(rules, name, host) {
+function patternMatch(
+  rules: readonly PatternRule[],
+  name: string,
+  host: string
+): Classification | null {
   for (const [re, category, owner, desc] of rules) {
     if (re.test(name)) {
       return makeResult({ category, owner, desc }, host, "pattern", true);
@@ -521,7 +543,7 @@ function patternMatch(rules, name, host) {
  * Classify a single cookie object (as returned by the cookies API).
  * @returns {{category: string, desc: string, owner: string|null, intrusive: boolean, source: string, inferred: boolean}}
  */
-export function classify(cookie) {
+export function classify(cookie: SafeCookie): Classification {
   const name = cookie.name || "";
   const rawDomain = typeof cookie.domain === "string" ? cookie.domain : "";
   const host = normalizeHost(rawDomain);

@@ -12,18 +12,27 @@ import {
   siteKeys,
 } from "./storage.js";
 
-const $content = document.getElementById("content");
-const $site = document.getElementById("site-label");
-const $status = document.getElementById("status");
-const $autoReject = document.getElementById("auto-reject");
+type CookieEntry = {
+  cookie: SafeCookie;
+  info: DecisionInfo;
+};
+
+type CookieGroups = Partial<Record<Category, CookieEntry[]>>;
+type PopupPage = Page & { storeId: string };
+type SaveResult = "ok" | "stop";
+
+const $content = document.getElementById("content") as HTMLElement;
+const $site = document.getElementById("site-label") as HTMLElement;
+const $status = document.getElementById("status") as HTMLElement;
+const $autoReject = document.getElementById("auto-reject") as HTMLInputElement;
 
 const SITE_NOTE_TEXT =
   "Your choice also covers cookies this site shares with related addresses. The last choice wins.";
 
 let savedAutoReject = true;
-let siteNote = null;
+let siteNote: HTMLElement | null = null;
 
-function updateSiteNote(host) {
+function updateSiteNote(host: string | null): void {
   if (host && siteKeys(host).length > 1) {
     if (!siteNote) {
       if (
@@ -58,7 +67,7 @@ $autoReject.addEventListener("change", async () => {
   setStatus(next ? "Auto-reject on (reload pages)." : "Auto-reject off.");
 });
 
-const CATEGORY_ORDER = [
+const CATEGORY_ORDER: Category[] = [
   "necessary",
   "functional",
   "analytics",
@@ -67,8 +76,8 @@ const CATEGORY_ORDER = [
   "unknown",
 ];
 
-function groupByCategory(cookies) {
-  const groups = Object.create(null);
+function groupByCategory(cookies: SafeCookie[]): CookieGroups {
+  const groups: CookieGroups = Object.create(null);
   for (const cookie of cookies) {
     const info = classify(cookie);
     (groups[info.category] ??= []).push({ cookie, info });
@@ -78,7 +87,7 @@ function groupByCategory(cookies) {
 
 // Ask the AI placeholder to identify anything the static DB couldn't.
 // Returns null today; when enabled it moves cookies out of "unknown".
-async function enrichUnknown(groups) {
+async function enrichUnknown(groups: CookieGroups): Promise<CookieGroups> {
   const unknowns = groups.unknown ?? [];
   if (!unknowns.length) return groups;
 
@@ -88,7 +97,7 @@ async function enrichUnknown(groups) {
     )
   );
 
-  const stillUnknown = [];
+  const stillUnknown: CookieEntry[] = [];
   results.forEach((guess, i) => {
     const entry = unknowns[i];
     if (
@@ -113,25 +122,29 @@ async function enrichUnknown(groups) {
   return groups;
 }
 
-function setStatus(text) {
+function setStatus(text: string): void {
   $status.textContent = text;
   if (text) setTimeout(() => (($status.textContent = "")), 2500);
 }
 
-function makeElement(tag, className = "", text) {
+function makeElement<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className = "",
+  text?: string
+): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
 }
 
-function warningText(category) {
+function warningText(category: Category): string {
   return category === "unknown"
     ? "We don’t know what these cookies do. Deleting them could log you out of this site."
     : "Some of these are only a guess from the cookie’s name. Deleting a wrong guess could break part of this site.";
 }
 
-function keptNoteText(reason, count) {
+function keptNoteText(reason: DecisionOutcome["reason"], count: number): string {
   const stays = count === 1 ? "stays" : "stay";
   if (reason === "name-guess") {
     return `${count} ${stays}: we are only guessing from the cookie’s name.`;
@@ -144,7 +157,13 @@ function keptNoteText(reason, count) {
   }.`;
 }
 
-function render(host, storeId, state, groups, page) {
+function render(
+  host: string,
+  storeId: string,
+  state: SavedState,
+  groups: CookieGroups,
+  page: PopupPage
+): void {
   $site.textContent = host;
   updateSiteNote(host);
   $content.innerHTML = "";
@@ -158,7 +177,7 @@ function render(host, storeId, state, groups, page) {
 
   for (const cat of present) {
     const meta = CATEGORIES[cat];
-    const rows = groups[cat].map((entry) => {
+    const rows = groups[cat]!.map((entry) => {
       const place = { storeId, key: cookieKey(entry.cookie) };
       return {
         ...entry,
@@ -167,7 +186,7 @@ function render(host, storeId, state, groups, page) {
         decision: decide(state, place, entry.info),
       };
     });
-    const decisions = new Set(
+    const decisions = new Set<Decision | "none">(
       rows.map((row) =>
         row.choice.decision === "allow" || row.choice.decision === "refuse"
           ? row.choice.decision
@@ -189,7 +208,7 @@ function render(host, storeId, state, groups, page) {
     } else {
       if (mixed) head.appendChild(makeElement("span", "mixed", "Mixed"));
       const toggle = makeElement("span", "toggle");
-      for (const choice of ["allow", "refuse"]) {
+      for (const choice of ["allow", "refuse"] as const) {
         const btn = makeElement(
           "button",
           effective === choice ? "on" : "",
@@ -208,7 +227,7 @@ function render(host, storeId, state, groups, page) {
     section.appendChild(makeElement("p", "category-blurb", meta.blurb));
 
     if (!isNecessary) {
-      const counts = new Map();
+      const counts = new Map<DecisionOutcome["reason"], number>();
       for (const row of rows) {
         if (row.choice.decision !== "refuse") continue;
         if (row.decision.action !== "keep") continue;
@@ -248,7 +267,12 @@ const PAGE_CHANGED_SAVE_TEXT = "The page changed. Open Cookie Cutter again.";
 const PAGE_CHANGED_SWEEP_TEXT =
   "Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open Cookie Cutter again.";
 
-async function sendChoose(page, category, decision, acknowledge) {
+async function sendChoose(
+  page: PopupPage,
+  category: Category,
+  decision: Decision,
+  acknowledge: boolean
+): Promise<unknown> {
   try {
     return await browser.runtime.sendMessage({
       type: "choose",
@@ -265,17 +289,23 @@ async function sendChoose(page, category, decision, acknowledge) {
   }
 }
 
-function showHint(text) {
+function showHint(text: string): void {
   $content.innerHTML = `<p class="hint">${text}</p>`;
   $site.textContent = "—";
 }
 
-function showPageChanged(text) {
+function showPageChanged(text: string): void {
   showHint(text);
   updateSiteNote(null);
 }
 
-async function saveChoice(section, page, category, decision, acknowledge) {
+async function saveChoice(
+  section: HTMLElement,
+  page: PopupPage,
+  category: Category,
+  decision: Decision,
+  acknowledge: boolean
+): Promise<SaveResult> {
   const res = ownFields(
     await sendChoose(page, category, decision, acknowledge)
   );
@@ -306,7 +336,11 @@ async function saveChoice(section, page, category, decision, acknowledge) {
   return "stop";
 }
 
-function showWarning(section, page, category) {
+function showWarning(
+  section: HTMLElement,
+  page: PopupPage,
+  category: Category
+): void {
   if (section.querySelector(".warning")) return;
   const warning = makeElement("div", "warning");
   warning.appendChild(makeElement("p", "warning-text", warningText(category)));
@@ -333,8 +367,11 @@ function showWarning(section, page, category) {
   section.appendChild(warning);
 }
 
-async function sweepAndReport(page, category) {
-  let res;
+async function sweepAndReport(
+  page: PopupPage,
+  category: Category
+): Promise<SaveResult> {
+  let res: UnknownRecord | null;
   try {
     res = await browser.runtime.sendMessage({
       type: "sweep",
@@ -352,8 +389,8 @@ async function sweepAndReport(page, category) {
     return "stop";
   }
   if (res?.error) {
-    if (res.removed > 0) {
-      setStatus(`Removed ${res.removed} cookie(s). Could not check the rest.`);
+    if ((res.removed as number) > 0) {
+      setStatus(`Removed ${res.removed as number} cookie(s). Could not check the rest.`);
     } else {
       setStatus("Could not check the cookies. Try again.");
     }
@@ -369,24 +406,32 @@ async function sweepAndReport(page, category) {
   return "ok";
 }
 
-async function onAllow(section, page, category) {
+async function onAllow(
+  section: HTMLElement,
+  page: PopupPage,
+  category: Category
+): Promise<void> {
   const saved = await saveChoice(section, page, category, "allow", false);
   if (saved !== "ok") return;
   setStatus("Allowed.");
   await refresh();
 }
 
-async function onRefuseClick(section, page, category) {
+async function onRefuseClick(
+  section: HTMLElement,
+  page: PopupPage,
+  category: Category
+): Promise<void> {
   const saved = await saveChoice(section, page, category, "refuse", false);
   if (saved !== "ok") return;
   const swept = await sweepAndReport(page, category);
   if (swept !== "stop") await refresh();
 }
 
-async function refresh() {
+async function refresh(): Promise<void> {
   $autoReject.disabled = true;
   updateSiteNote(null);
-  let tab;
+  let tab: chrome.tabs.Tab | undefined;
   try {
     [tab] = await browser.tabs.query({ active: true, currentWindow: true });
   } catch {
@@ -421,7 +466,7 @@ async function refresh() {
   const host = page.host;
   $site.textContent = host;
   let state;
-  let cookies;
+  let cookies: SafeCookie[];
   try {
     state = await getState();
     savedAutoReject = Boolean(state.autoReject);

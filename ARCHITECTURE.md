@@ -42,17 +42,24 @@ never disagree.
 
 ## 2. File-by-file
 
+Run `npm run build` before loading or testing the extension. TypeScript writes
+the source modules to `dist/src/` and the build script copies the manifest,
+icons, HTML, CSS, licences and generated banner list. Load `dist/` in the
+browser. Shared declarations live in `src/types.d.ts` and
+`src/globals.d.ts`; declaration files do not produce JavaScript.
+
 ### `manifest.json` — the wiring
 Manifest V3. Declares:
 - **Permissions:** `cookies` (read/delete), `storage` (save decisions), and
   `<all_urls>` host access (also exposes the active tab URL without `tabs`).
-- **Background:** an ES-module service worker (`src/background.js`).
+- **Background:** the built ES-module service worker (`src/background.js`),
+  emitted from `src/background.ts`.
 - **Action:** the toolbar popup (`src/popup.html`).
 - **CSP:** `content_security_policy.extension_pages` only allows self-hosted
   scripts, styles and images, and blocks connections and form submissions.
 - **`browser_specific_settings.gecko`:** lets the same build load in Firefox.
 
-### `src/browser.js` — cross-browser shim
+### `src/browser.ts` — cross-browser shim
 ```js
 const api = globalThis.browser ?? globalThis.chrome;
 export default api;
@@ -62,7 +69,7 @@ Firefox exposes the promise-based `browser.*` API; Chrome/Edge/Brave expose
 every other file imports `browser` and the same code runs on both — no polyfill
 dependency.
 
-### `src/cookie-db.js` — the brain (classification)
+### `src/cookie-db.ts` — the brain (classification)
 Turns a raw cookie into a human explanation. It exports:
 
 - **`CATEGORIES`** — the six buckets, each with a `label`, a plain-language
@@ -124,11 +131,11 @@ Turns a raw cookie into a human explanation. It exports:
 A generated, plain content script that defines `globalThis.__CG_EASYLIST_HIDE`:
 ~7,700 cookie-banner / privacy-notice **hide selectors** derived from
 `easylist_cookie_general_hide.txt` in the EasyList repository, filtered to
-simple banner-container id/class rules. Loaded before `content.js` (see
+simple banner-container id/class rules. Loaded before the built `content.js` (see
 `manifest.json`), which uses it in its hide fallback. Regenerate it from a
 fresh copy of the EasyList file to update.
 
-### `src/storage.js` — the decision model
+### `src/storage.ts` — the decision model
 The single source of truth, persisted in `chrome.storage.local`.
 
 - **`DEFAULT_POLICY`** — the global default decision per category.
@@ -180,7 +187,7 @@ The single source of truth, persisted in `chrome.storage.local`.
   it stays. A `domain` (company guess) always stays. A default Refuse never
   deletes a guess or unknown cookie.
 
-### `src/page.js` — shared page helpers
+### `src/page.ts` — shared page helpers
 The worker and the popup use the same three pure functions:
 - **`pageOf(tab)`** returns `{ tabId, scheme, host }` for a tab with an integer
   `id` and a valid HTTP(S) address; otherwise `null`. `scheme` is `"http"` or
@@ -193,7 +200,7 @@ The worker and the popup use the same three pure functions:
   returns an empty object. The worker passes the message and sender through it
   first, and the popup passes the answer to `choose` through it.
 
-### `src/background.js` — the engine (service worker)
+### `src/background.ts` — the engine (service worker)
 One job: **clean up refused cookies, check the page, save choices and apply
 confirmed sweeps.**
 ```js
@@ -248,7 +255,7 @@ fine).
   Error logging is omitted. Forged extra fields are ignored.
 
 
-### `src/content.js` — auto-reject cookie banners
+### `src/content.ts` — auto-reject cookie banners
 A content script injected into every page/frame (`all_frames: true`). When the
 `autoReject` setting is on (default), it dismisses the website's own consent
 popup using two paths that share one safety check:
@@ -286,7 +293,7 @@ off stops all clicking, hiding, timers, observers and listeners at once.
 Toggling it on needs a page reload. It clicks at most once per document and
 never hides after a click. Toggle lives in the popup.
 
-### `src/ai.js` — disabled AI assist stub
+### `src/ai.ts` — disabled AI assist stub
 For cookies that land in `unknown`, this is a **stub**: `callModel()` returns
 `null`, so the extension works offline and the UI keeps the cautious
 "Unidentified" treatment.
@@ -295,10 +302,10 @@ For cookies that land in `unknown`, this is a **stub**: `callModel()` returns
   domain, never the cookie value.
 - No network call is present or configured.
 
-### `src/popup.{html,css,js}` — the UI
+### `src/popup.{html,css,ts}` — the UI
 What you see when you click the toolbar icon.
 
-`popup.js` flow on open (`refresh()`):
+`popup.ts` flow on open (`refresh()`):
 1. Find the active tab and read its `id`, `url` and `incognito`. If
    `incognito` is not exactly `false`, show “Cookie Cutter does not work in
    private windows yet.”, read no cookies, save nothing and leave the
@@ -422,7 +429,7 @@ This companion is separate from the extension, which has no network calls.
 
 | Want to… | Touch |
 |----------|-------|
-| Recognize more cookies / services | `KNOWN`, `PATTERNS`, `DOMAINS` in `cookie-db.js` |
-| Dismiss more cookie banners | `VENDOR_RULES` / `UNPAIRED_SELECTORS` / `HIDE_SELECTORS` in `content.js`, or regenerate `banner-db.js` from the EasyList Cookie List |
-| Change default allow/refuse | `DEFAULT_POLICY` in `storage.js` |
-| Add a lifetime "trackers blocked" total | persist a counter in `storage.js`, update in `background.js` |
+| Recognize more cookies / services | `KNOWN`, `PATTERNS`, `DOMAINS` in `cookie-db.ts` |
+| Dismiss more cookie banners | `VENDOR_RULES` / `UNPAIRED_SELECTORS` / `HIDE_SELECTORS` in `content.ts`, or regenerate `banner-db.js` from the EasyList Cookie List |
+| Change default allow/refuse | `DEFAULT_POLICY` in `storage.ts` |
+| Add a lifetime "trackers blocked" total | persist a counter in `storage.ts`, update in `background.ts` |

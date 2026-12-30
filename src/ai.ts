@@ -9,10 +9,21 @@
 
 import { CATEGORIES } from "./cookie-db.js";
 
-const ALLOWED = Object.keys(CATEGORIES).filter((c) => c !== "unknown");
+type CookieIdentity = {
+  name: string;
+  domain: string;
+};
+
+type CookieDescription = {
+  category: Exclude<Category, "unknown">;
+  desc: string;
+  owner?: string | null;
+};
+
+const ALLOWED = Object.keys(CATEGORIES).filter((c) => c !== "unknown") as Exclude<Category, "unknown">[];
 
 // Simple in-memory cache so we never describe the same cookie twice per popup.
-const cache = new Map();
+const cache = new Map<string, CookieDescription | null>();
 
 /**
  * Describe an unidentified cookie.
@@ -21,22 +32,24 @@ const cache = new Map();
  *          null when AI is disabled or the call fails — caller keeps the
  *          existing "unknown" classification.
  */
-export async function describeCookie({ name, domain }) {
+export async function describeCookie(
+  { name, domain }: CookieIdentity
+): Promise<CookieDescription | null> {
   const key = `${domain}|${name}`;
-  if (cache.has(key)) return cache.get(key);
+  if (cache.has(key)) return cache.get(key) as CookieDescription | null;
 
   const result = await callModel({ name, domain });
   cache.set(key, result);
   return result;
 }
 
-async function callModel(_cookie) {
+async function callModel(_cookie: CookieIdentity): Promise<CookieDescription | null> {
   // PLACEHOLDER: no network call is made. Returns null so the UI falls back to
   // the cautious "Unidentified" treatment.
   return null;
 }
 
-export function buildPrompt({ name, domain }) {
+export function buildPrompt({ name, domain }: CookieIdentity): string {
   return [
     "You classify browser cookies for a privacy tool.",
     `Cookie name: "${name}"`,
