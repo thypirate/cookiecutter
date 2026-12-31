@@ -263,6 +263,32 @@ const PROTECTED_RULES = [
   [/^(?:[a-zA-Z0-9]*[a-z0-9])?(?:Session|SessionId|SessionID|Auth|Token|Login)$|^(?:session|sess|auth|login)(?:Id|ID|Token|Key)$/, "necessary", null, "Likely a session or authentication cookie."],
 ] satisfies PatternRule[];
 
+// Account cookies that mean what KNOWN says only on their company's own sites.
+// Another site may use the same name for its own login.
+const SIGN_IN_NAMES = [
+  {
+    company: "Google",
+    home: /(^|\.)(?:google|youtube)\.com$/,
+    names: [
+      "SID", "HSID", "SSID", "APISID", "SAPISID", "LSID", "SIDCC", "__Secure_1PSID", "__Secure-1PSID",
+      "__Secure-3PSID", "__Secure-1PAPISID", "__Secure-3PAPISID", "__Host-GAPS",
+    ],
+  },
+  {
+    company: "Microsoft",
+    home: /(^|\.)(?:microsoftonline\.(?:com|us|cn)|microsoft\.com|live\.com|office\.com|windows\.net)$/,
+    names: [
+      "ESTSAUTH", "ESTSAUTHPERSISTENT", "ESTSAUTHLIGHT", "ESTSSC", "SignInStateCookie", "stsservicecookie",
+      "buid", "MSPAuth", "MSPProf", "RPSSecAuth", "PPLState",
+    ],
+  },
+  {
+    company: "GitHub",
+    home: /(^|\.)github\.com$/,
+    names: ["user_session", "__Host-user_session_same_site", "logged_in", "dotcom_user", "_gh_sess"],
+  },
+];
+
 function normalizeHost(host: string): string {
   return (host || "").replace(/^\./, "").toLowerCase();
 }
@@ -559,6 +585,11 @@ export function classify(cookie: SafeCookie): Classification {
   }
 
   if (hasOwn(KNOWN, name)) {
+    const signIn = SIGN_IN_NAMES.find((group) => group.names.includes(name));
+    if (signIn && !signIn.home.test(host)) {
+      const desc = `${signIn.company} uses this name for a sign-in cookie. Here it may keep you signed in to this site.`;
+      return makeResult({ category: KNOWN[name].category, owner: null, desc }, host, "exact", false);
+    }
     return makeResult(KNOWN[name], host, "exact", false);
   }
 

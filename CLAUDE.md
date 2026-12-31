@@ -52,6 +52,7 @@ Manifest V3. There are three separate contexts:
 ## Traps
 
 - `onChanged` gives the domain that set the cookie, not the page the user is on. Each cookie is decided with its own key, so a per-site choice applies to that cookie's host, never to the open page's host.
+- A separate cookie inside another site follows only global and default choices when it is set. A sweep skips it.
 - `cookies.remove` deletes every cookie with that name that the address can see, and with a key also the ordinary ones. Always check the whole reach first.
 - The cookies API ignores partitioned cookies unless you pass `partitionKey`.
 - Overwriting a cookie fires two events: a removal with cause `overwrite`, then a write with cause `explicit`. Act on the second one only.
@@ -60,11 +61,12 @@ Manifest V3. There are three separate contexts:
 - Cookie names come from websites. Put them in the page with `textContent`, never `innerHTML`.
 - `test/helpers.mjs` must load before any `src` module. It installs the fake `chrome` object.
 - The tests use a fake DOM and a fake cookie jar. They passed while the real extension clicked wrong buttons, so also check banner and cookie changes in a real browser.
+- The value check in `test/privacy.test.mjs` cannot see computed keys, `Object.entries` or a spread. The fake cookies throw when a value is read, so a test must run the code too.
 
 ## Conventions
 
 - TypeScript source with no runtime dependencies. The local compiler writes JavaScript to `dist/`.
 - Import `browser` from `src/browser.ts` in modules. Do not use `chrome.*` directly.
-- Keep the version the same in `manifest.json` and `package.json`.
+- Keep the version the same in `manifest.json`, `package.json`, `package-lock.json` and `README.md`.
 - Each new selector or cookie rule needs one test that it matches and one that it leaves a similar, harmless case alone.
 - Update `README.md` and `ARCHITECTURE.md` when behaviour changes.

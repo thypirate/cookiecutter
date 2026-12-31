@@ -352,6 +352,19 @@ test("manifest keeps only cookies, storage and existing host access", () => {
   assert.equal(manifest.permissions.includes("tabs"), false, "tabs is removed");
 });
 
+test("step 5b the version is the same everywhere", () => {
+  const packageJson = JSON.parse(readProject("package.json"));
+  const packageLock = JSON.parse(readProject("package-lock.json"));
+  assert.equal(manifest.version, "0.2.1");
+  assert.equal(packageJson.version, "0.2.1");
+  assert.equal(packageLock.version, "0.2.1");
+  assert.equal(packageLock.packages[""].version, "0.2.1");
+  assert.match(
+    readProject("README.md"),
+    /The Platter is an early 0\.2\.1 release\./
+  );
+});
+
 test("manifest has no unexpected entries or origins", () => {
   assert.deepEqual(Object.keys(manifest).sort(), [
     "action",

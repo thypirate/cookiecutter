@@ -176,6 +176,56 @@ await import("../dist/src/background.js");
 
 test.beforeEach(() => reset());
 
+test("step 5b five faults sign-in names stay necessary without foreign ownership", () => {
+  const cases = [
+    ["SID", "google.com", "Google LLC", "Google sign-in — authenticated session."],
+    ["ESTSAUTH", "login.microsoftonline.com", "Microsoft Corporation", "Microsoft sign-in — authenticated session."],
+    ["logged_in", "github.com", "GitHub, Inc.", "GitHub — indicates you are signed in."],
+  ];
+  const foreign = [
+    ["SID", "www.example.com", "Google"],
+    ["ESTSAUTH", "www.example.com", "Microsoft"],
+    ["logged_in", "www.example.com", "GitHub"],
+    ["SID", "google.com.example.com", "Google"],
+    ["SID", "notgoogle.com", "Google"],
+    ["SID", "google.pt", "Google"],
+    ["SID", "google.co.zz", "Google"],
+    ["ESTSAUTH", "login.microsoftonline.com.example.com", "Microsoft"],
+  ];
+  for (const [name, host, owner, description] of cases) {
+    const info = classify(cookie(name, host));
+    assert.equal(info.category, "necessary", `${name}/${host}`);
+    assert.equal(info.source, "exact", `${name}/${host}`);
+    assert.equal(info.inferred, false, `${name}/${host}`);
+    assert.equal(info.owner, owner, `${name}/${host}`);
+    assert.equal(info.desc, description, `${name}/${host}`);
+  }
+  for (const [name, host, company] of foreign) {
+    const info = classify(cookie(name, host));
+    assert.equal(info.category, "necessary", `${name}/${host}`);
+    assert.equal(info.source, "exact", `${name}/${host}`);
+    assert.equal(info.inferred, false, `${name}/${host}`);
+    assert.equal(info.owner, null, `${name}/${host}`);
+    assert.equal(
+      info.desc,
+      `${company} uses this name for a sign-in cookie. Here it may keep you signed in to this site.`,
+      `${name}/${host}`
+    );
+    const decision = storage.decide(
+      {
+        policy: {},
+        siteChoices: {},
+        siteChoiceAcks: {},
+        policyAcks: {},
+        autoReject: true,
+      },
+      keyPlace(keyFor(host)),
+      info
+    );
+    assert.equal(decision.action, "keep", `${name}/${host}: decision`);
+  }
+});
+
 // ── Requirement 1: clear, plain-language explanation ────────────────────────
 test("every category carries a plain-language blurb and an intrusive flag", () => {
   for (const [name, meta] of Object.entries(CATEGORIES)) {
@@ -6827,4 +6877,11 @@ test("step 4b sweep reads ordinary and whole-key reaches in order", async () => 
     { url: "https://example.com/", name: "_ga", storeId: "0" },
     { storeId: "0", partitionKey: {} },
   ]);
+});
+
+test("secondary sign-in name and unrelated Microsoft lookalike",()=>{
+  for(const [name,host] of [["HSID","unrelated.example"],["ESTSAUTH","login.microsoftonline.tenant-1.example.com"]]){
+    const v=classify(cookie(name,host));assert.equal(v.owner,null);assert.match(v.desc,/Here it may/);
+    assert.deepEqual([v.category,v.source,v.inferred],["necessary","exact",false]);
+  }
 });

@@ -99,7 +99,10 @@ Turns a raw cookie into a human explanation. It exports:
      rules are not tried.
   2. **`KNOWN`** — exact cookie-name table (e.g. `_ga` → Google Analytics,
      `OptanonConsent` → OneTrust consent), using own properties only. Returns
-     category + owner + description.
+     category + owner + description. Google, Microsoft and GitHub sign-in names
+     keep Necessary but lose that company owner and description on another
+     site's host. Google's country domains (such as `google.pt`) count as
+     another host here, because a pattern for them would also match strangers.
   3. **Protected name rules** — consent tools, security prefixes, session
      and login names (including camel-case login/session/token names, the
      `.`, `:`, `-` and `_` separator rule, and framework cookies such as
@@ -115,7 +118,8 @@ Turns a raw cookie into a human explanation. It exports:
      `_derived_epik`, Segment, Snap `_scid`, X `_twclid`, LinkedIn `li_sugr`,
      WordPress logged-in names).
   5. **Loose name rules** — name regex guesses such as `criteo`, `segment`,
-     `heap`, `twitter`/`guest_id` and preference names.
+     `heap`, `twitter`/`guest_id` and preference names. The popup marks these
+     as guesses and shows a possible owner with “Maybe”.
   6. **`DOMAINS`** — if the name is unrecognized, the *setting domain* usually
      reveals who it is (anything on `.doubleclick.net` → Google, advertising).
   7. Fallback → `unknown`.
@@ -193,7 +197,8 @@ The single source of truth, persisted in `chrome.storage.local`.
   deletes a guess or unknown cookie.
 
 ### `src/page.ts` — shared page helpers
-The worker and the popup use the same six pure helpers:
+The worker and the popup share the same six pure helpers except `hasWholeKey`,
+which only the worker calls:
 - **`pageOf(tab)`** returns `{ tabId, scheme, host }` for a tab with an integer
   `id` and a valid HTTP(S) address; otherwise `null`. `scheme` is `"http"` or
   `"https"` and `host` is the URL's hostname.
@@ -240,7 +245,9 @@ another site uses an empty store, so only global and default choices count.
 `reachOf(cookie)` rejects a key that is not whole, reads ordinary cookies with
 `url`, `name` and `storeId`, and reads the exact unchanged partition key too
 when needed. It rejects another store and rejects the answer when the target
-cookie is missing.
+cookie is missing. The cookies in the reach are read before the choice lock.
+The fresh decision, the check of that reach and the removal run together under
+the lock.
 
 `removeCookie(cookie)` sends one call with the address, name and store, plus
 the unchanged whole key for a separate cookie. It never retries without that
@@ -313,21 +320,32 @@ popup using two paths that share one safety check:
    whole visible label to be an allowed English reject label and require banner
    evidence inside the nearest dialog, fixed panel or curated HIDE container.
    Generic dialogs and fixed panels also need a visible Accept all / Accept all
-   cookies choice in the same panel. Labels with conflicting title/ARIA or
-   unresolved label references are skipped.
+   cookies choice in the same panel. An empty rendered `innerText` stays empty.
+   Labels with conflicting title/ARIA, a conflicting image label, or unresolved
+   label references are skipped, and so is a button with a shadow root or an
+   `aria-labelledby` inside it. Text in footer, aside, contentinfo or
+   complementary boilerplate is excluded unless it is the panel itself. A
+   generic panel's name (`aria-label` and `aria-labelledby`), first heading and
+   each sentence before “we use cookies” must be about cookies, privacy or
+   consent. Slotted text counts where it is shown.
 3. **Safety checks** — both paths collect and deduplicate candidates across
    open roots and click only when exactly one is eligible. Controls must be
    native buttons or `input[type=button]` without a form owner (only a paired
    vendor control may be a link, with no href or a same-page `#`), visible,
-   enabled, not inert, on-screen and not nested interactive. Accept labels are
-   never clicked. An element without a `click()` method, such as an SVG link,
-   is left alone, so its banner can still be hidden.
+   enabled, not inert, on-screen and not nested interactive. A label that it can
+   read as accept is never clicked. An element without a `click()` method, such
+   as an SVG link, is left alone, so its banner can still be hidden.
 4. **Hide fallback** — after 8 seconds of visible time, hide known banner
    containers — the curated CMP list plus the ~7,700 EasyList Cookie List
    selectors from `banner-db.js` — if nothing was clicked. It skips protected
-   privacy notices and everything around or inside them, plus main content
-   wrappers, across open shadow roots. It never changes page scroll, so a site
-   that locked scrolling for its banner may stay locked after hiding.
+   privacy notices and policy updates, everything around or inside protected
+   notices, and content in `main`, `article` or `role=main` across open shadow
+   roots and slots unless it floats in a fixed/dialog layer. A long-list match
+   with text hides only if it has cookie/consent evidence, at most 2000
+   characters, and floats (fixed, sticky or dialog) or contains a button. An
+   empty backdrop hides too. Curated containers are exempt from these three
+   checks. It never changes page scroll, so a site that locked scrolling for its
+   banner may stay locked after hiding.
 
 It uses a `MutationObserver` + short poll only while `document.visibilityState`
 is `visible` and a recursive root walker that pierces **shadow DOM**. The 8 s
@@ -374,7 +392,9 @@ What you see when you click the toolbar icon.
 4. `enrichUnknown()` — hand any `unknown` cookies to the AI placeholder (no-op
    today).
 5. `render()` — one section per present category with a count, blurb, each
-   cookie's name, a scope line, description and `🏢 owner`. The scope line says
+   cookie's name, a scope line, description and `🏢 owner`. Name guesses prefix
+   the description with “Our guess from the name:” and a possible owner with
+   “🏢 Maybe”. The scope line says
    whether the cookie is host-only or shared, adds a path restriction when one
    is present, and marks cookies kept separately by the browser. Necessary has
    no buttons and says **Always kept**. Other categories show **Allow/Refuse**
@@ -403,7 +423,8 @@ message with `decision: "refuse"` and `acknowledge: false`. If the shared rule
 needs a warning, an inline warning appears inside the category with **Refuse
 anyway** and **Cancel**. Unidentified uses its own warning text; other
 categories use the guess warning. The text says what may be deleted now and
-later, so it is also true for an empty category. Cancel writes and sends nothing. Refuse anyway
+later, so it is also true for an empty category. Cancel writes and sends
+nothing. Refuse anyway
 sends the choose message with `{ acknowledge: true }`; only after `ok: true`
 does the popup send `{ type: "sweep", tabId, storeId, scheme, host, category }`
 for that category only, then refresh.
@@ -411,7 +432,8 @@ for that category only, then refresh.
 One shared busy state wraps Allow, Refuse, Refuse anyway and the auto-reject
 box. A second action returns at once. Actions reject disabled or detached
 controls. Allow, Refuse and Refuse anyway also ignore repeat mouse clicks
-(`detail > 1`) while keeping keyboard activation. The helper clears the status, disables every current button
+(`detail > 1`) while keeping keyboard activation. The helper clears the status,
+disables every current button
 including Cancel and the box, awaits the action, and unlocks the buttons and
 box together in `finally`, after the listing finishes or the action fails. A
 status stays until the next action or auto-reject change clears it; there is no
@@ -455,7 +477,8 @@ guesses always stay.
 The checkbox calls `setAutoReject()`, read by the content script on the next
 page load. It uses the same action lock as the buttons. It returns to the saved
 value after failure, shows the saved value after success, and unlocks with the
-buttons in both cases.
+buttons in both cases. The box shows a dash while its value is not known.
+If the worker never answers, the popup stays locked until it is opened again.
 
 ---
 

@@ -20,7 +20,7 @@
     click?: () => void;
     disabled?: boolean;
     form?: Element | null;
-    hidden?: boolean;
+    hidden?: boolean | "until-found";
     href?: unknown;
     inert?: boolean;
     innerText?: string;
@@ -31,6 +31,10 @@
     id: string;
     buttons: string[];
     containers: string[];
+  };
+  type CopyBlock = {
+    el: PageElement;
+    text: string;
   };
   type Candidate = {
     el: PageElement;
@@ -185,6 +189,10 @@
 
   const CONTROL_CANDIDATE_SELECTOR = "button, input, a, [role='button']";
   const SKIP_COPY_TAGS = new Set(["script", "style", "noscript", "template"]);
+  const INLINE_TAGS = new Set([
+    "span", "b", "strong", "em", "i", "u", "small", "br", "mark", "sup", "sub", "abbr", "font",
+  ]);
+  const COOKIE_TOPIC = /cookie|privacy|consent/;
   const INTERACTIVE_TAGS = new Set([
     "button",
     "a",
@@ -237,6 +245,20 @@
     if (node.parentNode) return node.parentNode as DomNode;
     if ((node as ShadowRoot).host) return (node as ShadowRoot).host as DomNode;
     return null;
+  }
+
+  // A slot shows the nodes that the page puts into it, not its own children.
+  function shownChildrenOf(node: DomNode): DomNode[] {
+    if (node.nodeType === 1 && tagOf(node as PageElement) === "slot") {
+      const slot = node as unknown as HTMLSlotElement;
+      const assigned = typeof slot.assignedNodes === "function" ? slot.assignedNodes() : [];
+      if (assigned.length) return assigned as DomNode[];
+    }
+    return Array.from(node.childNodes || []) as DomNode[];
+  }
+
+  function shownParentOf(node: DomNode): DomNode | null {
+    return ((node as Element).assignedSlot as DomNode | null | undefined) || parentOf(node);
   }
 
   function tagOf(el: PageElement): string {
@@ -449,11 +471,27 @@
       const attrValue = attr(el, "value");
       return value || attrValue || "";
     }
-    if (typeof el.innerText === "string" && el.innerText.trim() !== "") {
-      return el.innerText;
-    }
+    // An empty innerText means that nothing is shown, not that we may guess.
+    if (typeof el.innerText === "string") return el.innerText;
     if (typeof el.textContent === "string") return el.textContent;
     return "";
+  }
+
+  // A picture inside the button may say something else than its text. A label
+  // kept elsewhere or in a shadow root counts as different: we cannot be sure.
+  function hasOtherImageLabel(el: PageElement, norm: string): boolean {
+    for (const child of safeQueryAll(el, "*")) {
+      if (child.shadowRoot || hasAttr(child, "aria-labelledby")) return true;
+    }
+    for (const image of safeQueryAll(el, "img, svg, picture, object, canvas, [role='img']")) {
+      const labels = [attr(image, "alt"), attr(image, "aria-label"), attr(image, "title")];
+      for (const title of safeQueryAll(image, "title")) labels.push(title.textContent);
+      for (const label of labels) {
+        const text = normalizeText(label);
+        if (text && text !== norm) return true;
+      }
+    }
+    return false;
   }
 
   function getLabel(el: PageElement): string | null {
@@ -461,6 +499,7 @@
     if (hasInvisibleChars(rawVisible)) return null;
     const norm = normalizeText(rawVisible);
     if (!norm) return null;
+    if (hasOtherImageLabel(el, norm)) return null;
     if (hasAttr(el, "title")) {
       const rawTitle = attr(el, "title");
       if (hasInvisibleChars(rawTitle)) return null;
@@ -547,18 +586,36 @@
     return null;
   }
 
-  function collectCopyText(panel: PageElement): string {
-    const parts: string[] = [];
-    function visit(node: DomNode | null | undefined, isPanelRoot: boolean): void {
+  // Site-wide small print, not part of what the buttons ask.
+  function isSidePart(el: PageElement): boolean {
+    const tag = tagOf(el);
+    if (tag === "footer" || tag === "aside") return true;
+    const role = (attr(el, "role") || "").trim().toLowerCase();
+    return role === "contentinfo" || role === "complementary";
+  }
+
+  function isHeading(el: PageElement): boolean {
+    if (/^h[1-6]$/.test(tagOf(el))) return true;
+    return (attr(el, "role") || "").trim().toLowerCase() === "heading";
+  }
+
+  // The panel's own text, one entry per paragraph, heading or other block.
+  function collectCopyBlocks(panel: PageElement): CopyBlock[] {
+    const blocks: CopyBlock[] = [];
+    function visit(node: DomNode | null | undefined, isPanelRoot: boolean, block: PageElement): void {
       if (!node) return;
       if (node.nodeType === 3) {
-        const data =
+        const raw =
           typeof node.data === "string" ? node.data : node.textContent || "";
-        if (data) parts.push(data);
+        const data = raw.replace(/\s+/g, " ");
+        if (!data.trim()) return;
+        const last = blocks[blocks.length - 1];
+        if (last && last.el === block) last.text += " " + data;
+        else blocks.push({ el: block, text: data });
         return;
       }
       if (node.nodeType === 11) {
-        for (const child of node.childNodes || []) visit(child, false);
+        for (const child of node.childNodes || []) visit(child, false, block);
         return;
       }
       if (node.nodeType !== 1) return;
@@ -567,15 +624,54 @@
         if (SKIP_COPY_TAGS.has(tagOf(node as PageElement))) return;
         if (isControlLabelElement(node as PageElement)) return;
         if (boundaryFlags(node as PageElement)) return;
+        if (isSidePart(node as PageElement)) return;
+        if (tagOf(node as PageElement) === "br") {
+          const last = blocks[blocks.length - 1];
+          if (last) last.text += "\n";
+          return;
+        }
+        if (!INLINE_TAGS.has(tagOf(node as PageElement))) block = node as PageElement;
       }
       if (node.shadowRoot) {
-        visit(node.shadowRoot, false);
+        visit(node.shadowRoot, false, block);
         return;
       }
-      for (const child of node.childNodes || []) visit(child, false);
+      for (const child of shownChildrenOf(node)) visit(child, false, block);
     }
-    visit(panel, true);
-    return parts.join(" ");
+    visit(panel, true, panel);
+    return blocks;
+  }
+
+  // The element that names the panel. Null: it is missing, so we cannot be sure.
+  function referencedName(panel: PageElement): string | null {
+    const ids = (attr(panel, "aria-labelledby") || "").trim().split(/\s+/).filter(Boolean);
+    const root = typeof panel.getRootNode === "function" ? panel.getRootNode() as Root : document;
+    const parts: string[] = [];
+    for (const id of ids) {
+      const ref = typeof root.getElementById === "function" ? root.getElementById(id) : null;
+      if (!ref) return null;
+      parts.push(ref.textContent || "");
+    }
+    return normalizeText(parts.join(" "));
+  }
+
+  // An ordinary dialog may only mention cookies in passing. Its name, its first
+  // heading and each sentence before "we use cookies" must be about cookies too.
+  function asksAboutCookies(panel: PageElement, blocks: CopyBlock[]): boolean {
+    const name = normalizeText(attr(panel, "aria-label"));
+    if (name && !COOKIE_TOPIC.test(name)) return false;
+    const reference = referencedName(panel);
+    if (reference === null || (reference && !COOKIE_TOPIC.test(reference))) return false;
+    const heading = blocks.find((block) => isHeading(block.el));
+    if (heading && !COOKIE_TOPIC.test(normalizeText(heading.text))) return false;
+    for (const block of blocks) {
+      for (const sentence of block.text.split(/[.!?\n]+/)) {
+        const text = normalizeText(sentence);
+        if (hasPhrase(text, "we use cookies")) return true;
+        if (text && !COOKIE_TOPIC.test(text)) return false;
+      }
+    }
+    return false;
   }
 
   function hasPhrase(text: string, phrase: string): boolean {
@@ -639,14 +735,14 @@
   function hasStrictBannerEvidence(candidate: PageElement): boolean {
     const boundary = findBoundary(candidate);
     if (!boundary) return false;
-    const copy = normalizeText(collectCopyText(boundary.el));
-    const hasWeUse = hasPhrase(copy, "we use cookies");
+    const blocks = collectCopyBlocks(boundary.el);
     if (boundary.generic) {
-      if (!hasWeUse) return false;
+      if (!asksAboutCookies(boundary.el, blocks)) return false;
       return hasAcceptChoice(boundary.el, candidate);
     }
+    const copy = normalizeText(blocks.map((block) => block.text).join(" "));
     return (
-      hasWeUse ||
+      hasPhrase(copy, "we use cookies") ||
       hasPhrase(copy, "cookie preferences") ||
       hasPhrase(copy, "cookie consent")
     );
@@ -809,8 +905,86 @@
         return true;
       }
     }
-    for (const child of root.childNodes || []) {
+    for (const child of shownChildrenOf(root)) {
       if (child.nodeType === 1 && subtreeMatches(child, predicate)) return true;
+    }
+    return false;
+  }
+
+  // "Cookie" in the languages that do not use the English word.
+  const COOKIE_WORD =
+    /cookie|kuki|küpsis|evästee|informasjonskaps|kakor|ciastecz|çerez|süti|クッキー|쿠키|куки|печиво|עוגיות|ملفات تعريف الارتباط/i;
+  const CONSENT_NAME = /cookie|consent|gdpr|rgpd|dsgvo|lgpd|ccpa/i;
+  const POLICY_UPDATE = new RegExp(
+    [
+      "\\b(?:updated|changed|revised|amended|changes to|updates? to|new)\\b[^.]{0,60}\\b(?:privacy|terms|polic(?:y|ies))\\b",
+      "\\b(?:policy|policies|privacy notice|terms(?: of \\w+)?) (?:has|have|was|were|is|are)(?: been)?(?: recently)? (?:updated|changed|revised|amended|changing)\\b",
+      "\\b(?:policy|policies|privacy|privacy notice|terms(?: of \\w+)?) (?:updates?|changes?|will (?:be )?(?:chang|updat|revis|amend)\\w*)\\b",
+      "(?:atualiz|actualiz|mise? à jour|aktualisiert|geändert)[^.]{0,60}(?:privacidad|política|termos|términos|confidentialité|conditions|datenschutz|nutzungsbedingungen)",
+    ].join("|"),
+    "i"
+  );
+  const LONG_TEXT = 2000;
+
+  function shownText(node: DomNode | null | undefined): string {
+    if (!node) return "";
+    if (node.nodeType === 3) return node.textContent || "";
+    if (node.nodeType === 1) {
+      if (SKIP_COPY_TAGS.has(tagOf(node as PageElement))) return "";
+      if (isHiddenByStyle(node as PageElement)) return "";
+      if (node.shadowRoot) return shownText(node.shadowRoot);
+    }
+    let text = "";
+    for (const child of shownChildrenOf(node)) text += " " + shownText(child);
+    return text;
+  }
+
+  function isFloating(el: PageElement): boolean {
+    if (boundaryFlags(el)?.generic) return true;
+    return computedStyleOf(el)?.position === "sticky";
+  }
+
+  // A banner floats above the page or has something to press. Text does neither.
+  function looksLikeLayer(el: PageElement): boolean {
+    if (subtreeMatches(el, (node) => isFloating(node) || isPressable(node))) return true;
+    let node = shownParentOf(el);
+    while (node && node.nodeType !== 9) {
+      if (isElement(node) && isFloating(node)) return true;
+      node = shownParentOf(node);
+    }
+    return false;
+  }
+
+  function isPressable(el: PageElement): boolean {
+    const tag = tagOf(el);
+    if (tag === "button") return true;
+    if ((attr(el, "role") || "").trim().toLowerCase() === "button") return true;
+    return tag === "input" && /^(?:button|submit)$/i.test(attr(el, "type") || "");
+  }
+
+  // Page text may use a banner's name. Leave it unless it looks like a banner.
+  function looksLikePageText(el: PageElement): boolean {
+    const text = shownText(el).replace(/\s+/g, " ").trim();
+    if (POLICY_UPDATE.test(text)) return true;
+    if (matchesAny(el, HIDE_SELECTORS)) return false;
+    if (text.length > LONG_TEXT) return true;
+    if (!text) return false;
+    if (!looksLikeLayer(el)) return true;
+    if (COOKIE_WORD.test(text)) return false;
+    return !CONSENT_NAME.test(`${attr(el, "id") || ""} ${attr(el, "class") || ""}`);
+  }
+
+  // Content of the page itself, unless it floats above the page.
+  function isInsideMainContent(el: PageElement): boolean {
+    if (boundaryFlags(el)?.generic) return false;
+    let node = shownParentOf(el);
+    while (node && node.nodeType !== 9) {
+      if (isElement(node)) {
+        const tag = tagOf(node);
+        if (tag !== "html" && tag !== "body" && isMainContent(node)) return true;
+        if (boundaryFlags(node)?.generic) return false;
+      }
+      node = shownParentOf(node);
     }
     return false;
   }
@@ -819,10 +993,12 @@
     if (!isElement(el)) return true;
     if (isMainContent(el)) return true;
     if (subtreeMatches(el, isMainContent)) return true;
+    if (isInsideMainContent(el)) return true;
+    if (looksLikePageText(el)) return true;
     let node: DomNode | null = el;
     while (node && node.nodeType !== 9) {
       if (isElement(node) && isProtectedNotice(node)) return true;
-      node = parentOf(node);
+      node = shownParentOf(node);
     }
     if (subtreeMatches(el, isProtectedNotice)) return true;
     return false;

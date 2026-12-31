@@ -225,6 +225,7 @@ async function loadPopup({
     "auto-reject": Object.assign(makeNode("input"), {
       checked: false,
       disabled: true,
+      indeterminate: false,
     }),
   };
   elements.header._root = true;
@@ -1200,6 +1201,34 @@ test("step 5a review D12 category counts are real and buttons are explicit", asy
   }
 });
 
+test("step 5b an unknown auto-reject box shows neither on nor off", async () => {
+  let elements = await loadPopup({
+    cookies: [baseCookie("_ga", ".example.com")],
+    setup: () => {
+      mock.store.autoReject = true;
+    },
+  });
+  assert.equal(elements["auto-reject"].indeterminate, false);
+  assert.equal(elements["auto-reject"].disabled, false);
+
+  for (const options of [
+    { incognito: true },
+    { tab: "chrome://extensions/" },
+    { tab: null },
+    {
+      setup: () => {
+        mock.getImpl = () => {
+          throw new Error("state failed");
+        };
+      },
+    },
+  ]) {
+    elements = await loadPopup(options);
+    assert.equal(elements["auto-reject"].indeterminate, true, JSON.stringify(options));
+    assert.equal(elements["auto-reject"].disabled, true, JSON.stringify(options));
+  }
+});
+
 test("step 5a part 1 auto-reject stays blocked until its save settles", async () => {
   for (const [saved, attempted, succeeds] of [
     [true, false, true],
@@ -1394,6 +1423,29 @@ test("step 5a part 4 scope lines are literal and distinguish same-name cookies",
     assert.equal(line.children.length, 0);
   }
   assert.equal(counter.reads, 0);
+});
+
+test("step 5b five faults name guesses are labelled as guesses", async () => {
+  const elements = await loadPopup({
+    cookies: [
+      baseCookie("twitter_theme", ".example.com"),
+      baseCookie("_ga", ".example.com"),
+    ],
+  });
+  const social = sectionFor(elements, "Social");
+  const guessed = byClass(social, "cookie")[0];
+  assert.match(
+    byClass(guessed, "desc")[0].textContent,
+    /^Our guess from the name: /
+  );
+  assert.equal(
+    byClass(guessed, "owner")[0].textContent,
+    "🏢 Maybe X Corp."
+  );
+  const analytics = sectionFor(elements, "Analytics");
+  const exact = byClass(analytics, "cookie")[0];
+  assert.doesNotMatch(byClass(exact, "desc")[0].textContent, /guess/i);
+  assert.doesNotMatch(byClass(exact, "owner")[0].textContent, /Maybe/i);
 });
 
 test("step 5a part 5 empty categories keep safe controls", async () => {
@@ -3096,4 +3148,10 @@ test("step 5a round 2: agreeing Allow on empty Analytics in store 8", async () =
   assert.equal(buttonIn(s,"Allow").className,"on");
   assert.equal(buttonIn(s,"Refuse").className,"");
   assert.equal(s.querySelector(".mixed"),null);
+});
+
+test("show the actual guessed description for analytics too", async()=>{
+   const e=await loadPopup({cookies:[baseCookie("cheap_shipping",".example.com")]});
+   const row=byClass(sectionFor(e,"Analytics"),"cookie")[0];
+   assert.equal(byClass(row,"desc")[0].textContent,"Our guess from the name: Product-analytics platform.");
 });

@@ -140,6 +140,7 @@ function lockControls(locked: boolean): void {
     button.disabled = locked;
   }
   $autoReject.disabled = locked || !autoRejectKnown;
+  $autoReject.indeterminate = !autoRejectKnown;
 }
 
 async function runAction(
@@ -320,11 +321,18 @@ function render(
       const row = makeElement("div", "cookie");
       row.appendChild(makeElement("div", "name", cookie.name));
       row.appendChild(makeElement("div", "scope", scopeText(cookie)));
+      const guessed = info.source === "pattern";
       row.appendChild(
-        makeElement("div", `desc${info.ai ? " ai" : ""}`, info.desc)
+        makeElement(
+          "div",
+          `desc${info.ai ? " ai" : ""}`,
+          guessed ? `Our guess from the name: ${info.desc}` : info.desc
+        )
       );
       if (info.owner) {
-        row.appendChild(makeElement("div", "owner", `🏢 ${info.owner}`));
+        row.appendChild(
+          makeElement("div", "owner", guessed ? `🏢 Maybe ${info.owner}` : `🏢 ${info.owner}`)
+        );
       }
       list.appendChild(row);
     }

@@ -2456,7 +2456,8 @@ test("2b hiding: EasyList banner hidden and text-only stays visible", () => {
   const banner = h(
     "div",
     { className: "banner-pt" },
-    h("p", {}, "Usamos cookies")
+    h("p", {}, "Usamos cookies"),
+    h("button", {}, "OK")
   );
   const textOnly = h(
     "div",
@@ -2604,9 +2605,407 @@ test("step 4b2 a real button that replaces the SVG link is still clicked", () =>
 test("step 4b2 a known banner without a style object does not stop the others", () => {
   const plain = h("div", { className: "banner-pt" }, h("p", {}, "Usamos cookies"));
   plain.style = undefined;
-  const banner = h("div", { className: "banner-pt" }, h("p", {}, "Usamos cookies"));
+  const banner = h("div", { className: "banner-pt" }, h("p", {}, "Usamos cookies"), h("button", {}, "OK"));
   const doc = makeDocument({ bodyChildren: [plain, banner] });
   const ctrl = runContentScript(doc, { easylistHide: [".banner-pt"] });
   ctrl.advance(8000);
   assert.equal(isDisplayNone(banner), true);
+});
+
+test("step 5b a change to on during the first read wins over a stored off", () => {
+  const deferred = deferredStorage();
+  const { doc, reject } = strictPanel("Reject all");
+  const ctrl = runContentScript(doc, { storageGet: () => deferred.pending });
+  ctrl.fireStorageChange({ autoReject: { oldValue: false, newValue: true } });
+  assert.equal(reject.clickCount, 0);
+  deferred.resolve({ autoReject: false });
+  assert.equal(reject.clickCount, 1);
+});
+
+test("step 5b a change in another storage area is ignored", () => {
+  for (const area of ["sync", "session", "managed"]) {
+    const deferred = deferredStorage();
+    const { doc, reject } = strictPanel("Reject all");
+    const ctrl = runContentScript(doc, { storageGet: () => deferred.pending });
+    ctrl.fireStorageChange({ autoReject: { oldValue: true, newValue: false } }, area);
+    deferred.resolve({ autoReject: true });
+    assert.equal(reject.clickCount, 1, area);
+  }
+});
+
+test("step 5b a removed setting means on", () => {
+  const deferred = deferredStorage();
+  const { doc, reject } = strictPanel("Reject all");
+  const ctrl = runContentScript(doc, { storageGet: () => deferred.pending });
+  ctrl.fireStorageChange({ autoReject: { oldValue: false } });
+  deferred.resolve({ autoReject: false });
+  assert.equal(reject.clickCount, 1);
+});
+
+test("step 5b a wrapper outside a shadow root stays visible when the notice is inside it", () => {
+  for (const make of [
+    () => elementForSelector("#privacy-policy-updated"),
+    () => h("main", {}),
+  ]) {
+    const host = h("div", {});
+    host.attachShadow().appendChild(make());
+    const wrapper = h("div", { className: "cmplz-cookiebanner" }, host);
+    const plain = h("div", { className: "cmplz-cookiebanner" }, h("p", {}, "Usamos cookies"));
+    const ctrl = runContentScript(makeDocument({ bodyChildren: [wrapper, plain] }));
+    ctrl.advance(8000);
+    assert.equal(isDisplayNone(wrapper), false);
+    assert.equal(isDisplayNone(plain), true);
+  }
+});
+
+test("step 5b a click that is not a function never throws and the banner is hidden", () => {
+  for (const click of [{}, "text", null]) {
+    const button = h("button", { id: "onetrust-reject-all-handler" }, "Reject all");
+    Object.defineProperty(button, "click", { value: click, configurable: true });
+    const banner = h("div", { id: "onetrust-consent-sdk" }, h("p", {}, "We use cookies"), button);
+    const ctrl = runContentScript(makeDocument({ bodyChildren: [banner] }));
+    ctrl.advance(8000);
+    assert.equal(isDisplayNone(banner), true);
+  }
+});
+
+test("step 5b a button that stops being eligible before the last check is not clicked", () => {
+  const { doc, reject } = strictPanel("Reject all");
+  const other = h("button", { attrs: { type: "button" } }, "Reject all");
+  let looks = 0;
+  Object.defineProperty(other, "disabled", {
+    configurable: true,
+    get() {
+      looks++;
+      reject.disabled = true;
+      return true;
+    },
+  });
+  reject.parentNode.appendChild(other);
+  const ctrl = runContentScript(doc);
+  ctrl.advance(8000);
+  assert.ok(looks > 0, "the second button was checked");
+  assert.equal(totalClicks(doc), 0);
+});
+
+test("step 5b five faults hidden reject text and conflicting image labels do not click", () => {
+  // The second picture has no label, so only the empty visible text can stop the click.
+  for (const [container, picture] of [
+    [null, { alt: "Accept all" }],
+    ["#onetrust-consent-sdk", { alt: "Accept all" }],
+    [null, {}],
+    ["#onetrust-consent-sdk", {}],
+  ]) {
+    const hidden = h("span", { hidden: true }, "Reject all");
+    const image = h("img", { attrs: picture });
+    const reject = h("button", container ? { id: "onetrust-reject-all-handler" } : {}, hidden, image);
+    const accept = h("button", {}, "Accept all");
+    const panel = h("div", container ? { id: "onetrust-consent-sdk" } : { attrs: { role: "dialog" } },
+      h("p", {}, "We use cookies"), reject, accept);
+    const doc = makeDocument({ bodyChildren: [panel] });
+    runContentScript(doc);
+    assert.equal(reject.clickCount, 0, container || "strict");
+  }
+
+  for (const image of [
+    () => h("img", { attrs: { alt: "Accept all" } }),
+    () => h("svg", {}, h("title", {}, "Accept all")),
+    () => h("span", { attrs: { role: "img", "aria-label": "Accept all" } }),
+  ]) {
+    const { doc, reject } = strictPanel("Reject all", {
+      beforePanel: h("div", {}, image()),
+    });
+    reject.appendChild(image());
+    runContentScript(doc);
+    assert.equal(reject.clickCount, 0);
+  }
+  for (const image of [
+    () => h("img", { attrs: { alt: "" } }),
+    () => h("svg", {}, h("title", {}, "")),
+  ]) {
+    const { doc, reject } = strictPanel("Reject all");
+    reject.appendChild(image());
+    runContentScript(doc);
+    assert.equal(reject.clickCount, 1);
+  }
+});
+
+test("step 5b five faults non-cookie dialog boilerplate is not enough evidence", () => {
+  const note = (tag, attrs = {}) => h(tag, { attrs }, "We use cookies to keep you signed in.");
+  // Each case has one reason only, so that each rule is tested by itself.
+  const cases = {
+    footer: [note("footer")],
+    aside: [note("aside")],
+    contentinfo: [note("div", { role: "contentinfo" })],
+    complementary: [note("div", { role: "complementary" })],
+    "heading before": [h("h2", {}, "Invitations"), note("p")],
+    "heading after": [note("p"), h("h2", {}, "Invitations")],
+    "heading role after": [note("p"), h("div", { attrs: { role: "heading" } }, "Invitations")],
+    "plain text before": [h("div", {}, "Pending team invitations"), note("p")],
+    "aria-label": [note("p")],
+  };
+  for (const [label, copy] of Object.entries(cases)) {
+    const reject = h("button", {}, "Reject all");
+    const attrs = { role: "dialog" };
+    if (label === "aria-label") attrs["aria-label"] = "Team invitations";
+    const panel = h("div", { attrs }, ...copy, h("button", {}, "Accept all"), reject);
+    runContentScript(makeDocument({ bodyChildren: [panel] }));
+    assert.equal(reject.clickCount, 0, label);
+  }
+});
+
+test("step 5b five faults real cookie evidence still permits one strict click", () => {
+  const cases = [
+    ["copy", h("div", {}, h("p", {}, "We value your privacy"), h("p", {}, "We use cookies to improve this site."))],
+    ["heading", h("div", {}, h("h2", {}, "Cookies on this site"), h("p", {}, h("strong", {}, "We use cookies")))],
+    ["fixed footer", h("footer", { style: { position: "fixed" }, attrs: { role: "dialog" } },
+      h("p", {}, "We use cookies"))],
+  ];
+  for (const [label, copy] of cases) {
+    const reject = h("button", {}, "Reject all");
+    const accept = h("button", {}, "Accept all");
+    const panel = copy.tagName.toLowerCase() === "footer"
+      ? copy
+      : h("div", { attrs: { role: "dialog" } }, copy, reject, accept);
+    if (copy.tagName.toLowerCase() === "footer") {
+      panel.appendChild(reject);
+      panel.appendChild(accept);
+    }
+    runContentScript(makeDocument({ bodyChildren: [panel] }));
+    assert.equal(reject.clickCount, 1, label);
+  }
+
+  const { doc, reject } = strictPanel("Reject all", {
+    panelOptions: {
+      attrs: { role: "dialog", "aria-label": "Cookie banner" },
+    },
+  });
+  runContentScript(doc);
+  assert.equal(reject.clickCount, 1);
+});
+
+test("step 5b five faults ambiguous long-list matches stay visible", () => {
+  const cases = [
+    "Our privacy policy has changed. Read the new data sharing terms.",
+    "We have updated our privacy policy and how we use cookies.",
+    "Atualizámos a nossa política de privacidade e cookies.",
+    "We value your privacy. Ask us anything.",
+    "cookies " + "x".repeat(2001),
+  ];
+  for (const text of cases) {
+    const match = elementForSelector(".privacy-banner");
+    match.appendChild(h("p", {}, text));
+    match.appendChild(h("button", {}, "OK"));
+    const ctrl = runContentScript(
+      makeDocument({ bodyChildren: [match] }),
+      { easylistHide: [".privacy-banner"] }
+    );
+    ctrl.advance(8000);
+    assert.equal(isDisplayNone(match), false, text.slice(0, 80));
+  }
+
+  for (const tag of ["main", "article", "div"]) {
+    const match = elementForSelector(".privacy-banner");
+    const parent = h(tag, tag === "div" ? { attrs: { role: "main" } } : {}, match);
+    const ctrl = runContentScript(
+      makeDocument({ bodyChildren: [parent] }),
+      { easylistHide: [".privacy-banner"] }
+    );
+    ctrl.advance(8000);
+    assert.equal(isDisplayNone(match), false, tag);
+  }
+  const host = h("div", {});
+  const main = h("main", {});
+  const shadowMatch = elementForSelector(".privacy-banner");
+  host.attachShadow().appendChild(shadowMatch);
+  main.appendChild(host);
+  const ctrl = runContentScript(
+    makeDocument({ bodyChildren: [main] }),
+    { easylistHide: [".privacy-banner"] }
+  );
+  ctrl.advance(8000);
+  assert.equal(isDisplayNone(shadowMatch), false);
+});
+
+test("step 5b five faults clear cookie banners still hide", () => {
+  const cases = [
+    ["You can change your privacy settings at any time. We use cookies.", ".privacy-banner"],
+    ["Wir verwenden Cookies.", ".privacy-banner"],
+    ["", ".cookie-banner"],
+  ];
+  for (const [text, selector] of cases) {
+    const match = elementForSelector(selector);
+    if (text) match.appendChild(h("p", {}, text));
+    if (text) match.appendChild(h("button", {}, "OK"));
+    const ctrl = runContentScript(
+      makeDocument({ bodyChildren: [match] }),
+      { easylistHide: [selector] }
+    );
+    ctrl.advance(8000);
+    assert.equal(isDisplayNone(match), true, text || "empty");
+  }
+
+  const fixed = elementForSelector(".privacy-banner");
+  fixed.computedStyle.position = "fixed";
+  fixed.appendChild(h("p", {}, "Usamos cookies."));
+  const main = h("main", {}, fixed);
+  const floating = runContentScript(
+    makeDocument({ bodyChildren: [main] }),
+    { easylistHide: [".privacy-banner"] }
+  );
+  floating.advance(8000);
+  assert.equal(isDisplayNone(fixed), true, "floating cookie notice hides in main");
+
+  const inner = elementForSelector(".privacy-banner");
+  inner.appendChild(h("p", {}, "Usamos cookies."));
+  const layer = h("div", { attrs: { role: "dialog" } }, inner);
+  const layered = runContentScript(
+    makeDocument({ bodyChildren: [h("main", {}, layer)] }),
+    { easylistHide: [".privacy-banner"] }
+  );
+  layered.advance(8000);
+  assert.equal(isDisplayNone(inner), true, "notice in a floating layer hides in main");
+
+  const curated = h("div", { className: "cmplz-cookiebanner" }, h("p", {}, "x".repeat(2001)));
+  const curatedRun = runContentScript(makeDocument({ bodyChildren: [curated] }));
+  curatedRun.advance(8000);
+  assert.equal(isDisplayNone(curated), true);
+});
+
+test("conflicting icon titles on otherwise unambiguous Reject buttons",()=>{
+  for(const image of [h("svg",{},h("title",{},"Accept all")),h("img",{attrs:{title:"Accept all"}}),h("picture",{attrs:{"aria-label":"Accept all"}})]){
+    const {doc,reject}=strictPanel("Reject all");
+    reject.appendChild(image);
+    Object.defineProperty(reject,"innerText",{get:()=>"Reject all"});
+    runContentScript(doc);
+    assert.equal(reject.clickCount,0,image.localName);
+  }
+  const b=h("button",{id:"onetrust-reject-all-handler"},"Reject all",h("img",{attrs:{alt:"Accept all"}}));
+  b.id=b.getAttribute("id");
+  runContentScript(makeDocument({bodyChildren:[h("div",{id:"onetrust-consent-sdk"},b)]}));
+  assert.equal(b.clickCount,0,"paired vendor");
+});
+test("policy change in curated banner, exact length cutoff and name alone",()=>{
+  const changes=h("div",{className:"cmplz-cookiebanner"},"Our privacy policy has changed.");
+  const named=h("div",{className:"HU-cookie-policy"},"Preferências",h("button",{},"OK"));
+  const long=h("div",{className:"privacy-banner"},"Cookies "+"x".repeat(1993-3),h("button",{},"OK"));
+  const short=h("div",{className:"privacy-banner"},"Cookies "+"x".repeat(1992-3),h("button",{},"OK"));
+  const ctrl=runContentScript(makeDocument({bodyChildren:[changes,named,long,short]}),{easylistHide:[".privacy-banner",".HU-cookie-policy"]});
+  ctrl.advance(8000);
+  assert.deepEqual([changes,named,long,short].map(x=>isDisplayNone(x)),[false,true,false,true]);
+});
+
+test("step 5b round 2 an uncertain picture label inside Reject does not click", () => {
+  const cases = {
+    "picture named elsewhere": () => h("img", { attrs: { "aria-labelledby": "accept" } }),
+    "icon named elsewhere": () => h("span", { attrs: { role: "img", "aria-labelledby": "accept" } }),
+    "picture in a shadow root": () => {
+      const icon = h("span", {});
+      icon.attachShadow().appendChild(h("img", { attrs: { alt: "Accept all" } }));
+      return icon;
+    },
+  };
+  for (const [label, icon] of Object.entries(cases)) {
+    const { doc, reject } = strictPanel("Reject all");
+    reject.appendChild(icon());
+    runContentScript(doc);
+    assert.equal(reject.clickCount, 0, label);
+  }
+});
+
+function slotWith(...nodes) {
+  const slot = h("slot", {});
+  slot.assignedNodes = () => nodes;
+  for (const node of nodes) node.assignedSlot = slot;
+  return slot;
+}
+
+test("step 5b round 2 a dialog about something else is not rejected", () => {
+  const use = "We use cookies to keep you signed in.";
+  const slotted = h("h1", {}, "Pending invitations");
+  const cases = {
+    "same paragraph": { copy: [h("p", {}, "Pending invitations. Reject all team invites or accept them. " + use)] },
+    "same block after a line break": { copy: [h("strong", {}, "Pending invitations"), h("br", {}), use] },
+    "named by another element": { copy: [h("p", {}, use)], attrs: { "aria-labelledby": "ttl" }, title: "Pending invitations" },
+    "name is missing": { copy: [h("p", {}, use)], attrs: { "aria-labelledby": "nowhere" } },
+    "slotted heading": { copy: [slotWith(slotted), h("p", {}, use)] },
+  };
+  for (const [label, { copy, attrs = {}, title }] of Object.entries(cases)) {
+    const reject = h("button", {}, "Reject all");
+    const panel = h("div", { attrs: { role: "dialog", ...attrs } }, ...copy, h("button", {}, "Accept all"), reject);
+    const outside = title ? [h("h2", { id: "ttl" }, title)] : [];
+    runContentScript(makeDocument({ bodyChildren: [...outside, panel] }));
+    assert.equal(reject.clickCount, 0, label);
+  }
+});
+
+test("step 5b round 2 cookie dialogs are still rejected once", () => {
+  const cases = {
+    "two cookie sentences": { copy: [h("p", {}, "We value your\n   privacy. We use cookies.")] },
+    "words before the phrase": { copy: [h("p", {}, "To improve this site, we use cookies.")] },
+    "line break": { copy: [h("strong", {}, "Your privacy"), h("br", {}), "We use cookies."] },
+    "named by its title": { copy: [h("h2", { id: "ttl" }, "Cookie settings"), h("p", {}, "We use cookies.")], attrs: { "aria-labelledby": "ttl" } },
+    "slotted text": { copy: [slotWith(h("p", {}, "We use cookies."))] },
+  };
+  for (const [label, { copy, attrs = {} }] of Object.entries(cases)) {
+    const reject = h("button", {}, "Reject all");
+    const panel = h("div", { attrs: { role: "dialog", ...attrs } }, ...copy, h("button", {}, "Accept all"), reject);
+    runContentScript(makeDocument({ bodyChildren: [panel] }));
+    assert.equal(reject.clickCount, 1, label);
+  }
+});
+
+function hiddenAfterWait(bodyChildren, match) {
+  const ctrl = runContentScript(makeDocument({ bodyChildren }), { easylistHide: [".privacy-banner"] });
+  ctrl.advance(8000);
+  return isDisplayNone(match);
+}
+
+test("step 5b round 2 policy news and policy text stay visible", () => {
+  const ok = () => h("button", {}, "OK");
+  const news = [
+    "Privacy policy update: we now share cookie data with partners.",
+    "Our privacy policy will change on Monday. We use cookies for advertising.",
+    "Privacy policy changes. We use cookies.",
+  ];
+  for (const text of news) {
+    for (const className of ["privacy-banner", "cmplz-cookiebanner"]) {
+      const match = h("div", { className }, h("p", {}, text), ok());
+      assert.equal(hiddenAfterWait([match], match), false, className + ": " + text);
+    }
+  }
+  // Nothing to press and not floating: this is text of the page.
+  const policy = h("div", { className: "privacy-banner" }, h("h1", {}, "Cookie Policy"), h("p", {}, "How we store cookies."), h("a", {}, "Read more"));
+  assert.equal(hiddenAfterWait([policy], policy), false, "standalone policy");
+
+  const inMain = h("div", { className: "privacy-banner" }, h("p", {}, "Cookies"), ok());
+  const host = h("div", {}, inMain);
+  host.attachShadow().appendChild(h("main", {}, slotWith(inMain)));
+  assert.equal(hiddenAfterWait([host], inMain), false, "slotted into main");
+
+  const lightNews = h("p", {}, "Our privacy policy has changed. See how we use cookies.");
+  const lightMain = h("main", {}, "Cookies");
+  for (const [label, light] of [["slotted news", lightNews], ["slotted main", lightMain]]) {
+    const outer = h("div", {}, light);
+    const match = h("div", { className: "privacy-banner" }, slotWith(light), ok());
+    outer.attachShadow().appendChild(match);
+    assert.equal(hiddenAfterWait([outer], match), false, label);
+  }
+});
+
+test("step 5b round 2 banners that float or can be pressed still hide", () => {
+  const banner = (options, ...children) => h("div", { className: "privacy-banner", ...options }, h("p", {}, "Usamos cookies."), ...children);
+  const cases = {
+    button: banner({}, h("button", {}, "OK")),
+    "role button": banner({}, h("div", { attrs: { role: "button" } }, "OK")),
+    "input button": banner({}, h("input", { attrs: { type: "button", value: "OK" } })),
+    fixed: banner({ style: { position: "fixed" } }),
+    sticky: banner({ style: { position: "sticky" } }),
+    "fixed part": banner({}, h("div", { style: { position: "fixed" } })),
+  };
+  for (const [label, match] of Object.entries(cases)) {
+    assert.equal(hiddenAfterWait([match], match), true, label);
+  }
+  const inner = banner({});
+  assert.equal(hiddenAfterWait([h("div", { style: { position: "fixed" } }, inner)], inner), true, "inside a fixed layer");
 });

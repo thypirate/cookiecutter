@@ -16,14 +16,15 @@ It is for people who care about privacy and are tired of cookie banners and popu
 ## What it does not do
 
 - Nothing leaves your device. The extension does not make network calls.
-- It never clicks "Accept".
+- When it rejects a banner, the website may save or send that answer itself.
+- It never clicks a button it can read as "Accept".
 - It does not read or send cookie values.
 - It does not block network requests.
 - Necessary cookies always stay.
 
 ## Try it
 
-You need Node.js and Chrome, Edge or Brave version 130 or newer.
+You need Node.js 22 or newer and Chrome, Edge or Brave version 130 or newer.
 
 Run:
 
@@ -35,7 +36,7 @@ npm run build
 Open your browser's extensions page, turn on Developer mode, choose "Load
 unpacked" and select `dist/`.
 
-The Platter is an early 0.2.0 release. It has not been tried on many real
+The Platter is an early 0.2.1 release. It has not been tried on many real
 sites yet, so use it first in a separate browser profile. Firefox is not
 supported yet.
 
