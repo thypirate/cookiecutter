@@ -413,13 +413,15 @@ async function sweep(msg: UnknownRecord, sender: UnknownRecord): Promise<SweepAn
       }
       return "done";
     });
-    if (locked === "error" || (typeof locked === "object" && locked.ok === false)) {
+    if (locked === "stop") break;
+    if (locked === "kept") {
+      kept.add(id);
+    } else if (locked === "blocked") {
+      blocked.add(id);
+    } else if (locked !== "done") {
       readError = true;
       break;
     }
-    if (locked === "stop") break;
-    if (locked === "kept") kept.add(id);
-    if (locked === "blocked") blocked.add(id);
   }
   for (const id of attempted) {
     unchecked.delete(id);

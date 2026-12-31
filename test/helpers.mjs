@@ -26,6 +26,7 @@ export const mock = {
   getAllCookieStoresCalls: [],
   sendMessageImpl: null,
   sentMessages: [],
+  lockImpl: null,
   lockRequests: [],
   runtimeId: EXTENSION_ID,
   popupUrl: POPUP_URL,
@@ -36,6 +37,7 @@ const lockQueues = new Map();
 const lockManager = {
   request(name, callback) {
     mock.lockRequests.push(name);
+    if (mock.lockImpl) return mock.lockImpl(name, callback);
     const previous = lockQueues.get(name) || Promise.resolve();
     let release;
     const current = new Promise((resolve) => {
@@ -82,6 +84,7 @@ export function reset() {
   mock.getAllCookieStoresCalls = [];
   mock.sendMessageImpl = null;
   mock.sentMessages = [];
+  mock.lockImpl = null;
   mock.lockRequests = [];
   setLocksAvailable(true);
   // listeners persist — they are registered once at module import time.
@@ -250,7 +253,14 @@ const api = {
         if (item.partitionKey === undefined || item.partitionKey === null) {
           return true;
         }
-        return hasKey && sameKey(item.partitionKey, details.partitionKey);
+        if (!hasKey) return false;
+        if (ownKey(details.partitionKey)) {
+          return sameKey(item.partitionKey, details.partitionKey);
+        }
+        return (
+          sameTopSite(item.partitionKey, details.partitionKey) &&
+          item.partitionKey?.hasCrossSiteAncestor === true
+        );
       };
       if (mock.cookies.some(matches)) {
         mock.cookies = mock.cookies.filter((c) => !matches(c));

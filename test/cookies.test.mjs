@@ -70,6 +70,22 @@ const deferred = () => {
   });
   return { promise, resolve, reject };
 };
+const within = async (promise, label, milliseconds = 1000) => {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label}: timed out`)),
+          milliseconds
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 function mockPage({
   tabId = 1,
@@ -5106,6 +5122,13 @@ test("step 4c K fake cookie API follows the measured Chrome reach", async () => 
   });
   assert.deepEqual(topSiteReach, [ownSeparate, ownSeparateTrue]);
 
+  const accountingReach = await globalThis.chrome.cookies.getAll({
+    url: "https://www.example.com/accounting/login",
+    name: "_ga",
+    storeId: "0",
+  });
+  assert.deepEqual(accountingReach, [ordinaryParent, accounting]);
+
   const insecure = await globalThis.chrome.cookies.getAll({
     url: "http://www.example.com/account/login",
     name: "_ga",
@@ -5166,7 +5189,104 @@ test("step 4c K fake cookie API follows the measured Chrome reach", async () => 
   });
   assert.ok(noMatch);
 
-  mock.cookies.unshift(ordinaryParent, ordinaryPath);
+  mock.cookies = [
+    ordinaryParent,
+    ordinaryPath,
+    accounting,
+    sibling,
+    hostParent,
+    secure,
+    ownSeparate,
+    ownSeparateTrue,
+    otherSeparate,
+    otherStore,
+  ];
+  await globalThis.chrome.cookies.remove({
+    url: "https://www.example.com/accounting/login",
+    name: "_ga",
+    storeId: "0",
+  });
+  assert.deepEqual(mock.cookies, [
+    ordinaryPath,
+    sibling,
+    hostParent,
+    secure,
+    ownSeparate,
+    ownSeparateTrue,
+    otherSeparate,
+    otherStore,
+  ]);
+
+  mock.cookies = [
+    ordinaryParent,
+    ordinaryPath,
+    accounting,
+    sibling,
+    hostParent,
+    secure,
+    ownSeparate,
+    ownSeparateTrue,
+    otherSeparate,
+    otherStore,
+  ];
+  await globalThis.chrome.cookies.remove({
+    url: "http://www.example.com/account/login",
+    name: "_ga",
+    storeId: "0",
+  });
+  assert.deepEqual(mock.cookies, [
+    ordinaryPath,
+    accounting,
+    sibling,
+    hostParent,
+    secure,
+    ownSeparate,
+    ownSeparateTrue,
+    otherSeparate,
+    otherStore,
+  ]);
+
+  mock.cookies = [
+    ordinaryParent,
+    ordinaryPath,
+    accounting,
+    sibling,
+    hostParent,
+    secure,
+    ownSeparate,
+    ownSeparateTrue,
+    otherSeparate,
+    otherStore,
+  ];
+  const topSiteKey = { topLevelSite: "https://example.com" };
+  await globalThis.chrome.cookies.remove({
+    url: "https://www.example.com/account/login",
+    name: "_ga",
+    storeId: "0",
+    partitionKey: topSiteKey,
+  });
+  assert.deepEqual(mock.cookies, [
+    accounting,
+    sibling,
+    hostParent,
+    ownSeparate,
+    otherSeparate,
+    otherStore,
+  ]);
+  assert.deepEqual(mock.removeAttempts.at(-1).partitionKey, topSiteKey);
+
+  mock.cookies = [
+    ordinaryParent,
+    ordinaryPath,
+    accounting,
+    sibling,
+    hostParent,
+    secure,
+    ownSeparate,
+    ownSeparateTrue,
+    otherSeparate,
+    otherStore,
+  ];
   await globalThis.chrome.cookies.remove({
     url: "https://www.example.com/account/login",
     name: "_ga",
@@ -5360,6 +5480,162 @@ test("step 4c B event uses own and foreign partition scopes safely", async () =>
   assert.deepEqual(mock.cookies, [unknownForeign]);
 });
 
+test("step 4c2 B true ancestors keep the right policy scope", async () => {
+  const ownKey = {
+    topLevelSite: "https://example.com",
+    hasCrossSiteAncestor: false,
+  };
+  const trueKey = { ...ownKey, hasCrossSiteAncestor: true };
+
+  reset();
+  mock.store.siteChoices = {
+    "0": { ".example.com": { analytics: "allow" } },
+  };
+  const allowed = cookie("_ga", ".example.com");
+  const foreign = cookie("_ga", ".example.com", {
+    partitionKey: trueKey,
+  });
+  mock.cookies = [allowed, foreign];
+  await fireChanged(foreign);
+  assert.deepEqual(mock.removeAttempts, []);
+  assert.deepEqual(mock.cookies, [allowed, foreign]);
+  assert.deepEqual(mock.cookieGetAllCalls, [
+    { url: "https://example.com/", name: "_ga", storeId: "0" },
+    {
+      url: "https://example.com/",
+      name: "_ga",
+      storeId: "0",
+      partitionKey: trueKey,
+    },
+  ]);
+
+  reset();
+  mock.store.siteChoices = {
+    "0": { ".example.com": { analytics: "allow" } },
+  };
+  const own = cookie("_ga", ".example.com", { partitionKey: ownKey });
+  const sameSiteForeign = cookie("_ga", ".example.com", {
+    partitionKey: trueKey,
+  });
+  mock.cookies = [own, sameSiteForeign];
+  await fireChanged(sameSiteForeign);
+  assert.deepEqual(mock.removeAttempts, [
+    {
+      url: "https://example.com/",
+      name: "_ga",
+      storeId: "0",
+      partitionKey: trueKey,
+    },
+  ]);
+  assert.deepEqual(mock.cookies, [own]);
+  assert.deepEqual(mock.cookieGetAllCalls, [
+    { url: "https://example.com/", name: "_ga", storeId: "0" },
+    {
+      url: "https://example.com/",
+      name: "_ga",
+      storeId: "0",
+      partitionKey: trueKey,
+    },
+  ]);
+
+  for (const [label, store, expectedCount] of [
+    [
+      "global Refuse beats site Allow",
+      {
+        policy: { unknown: "refuse" },
+        policyAcks: { unknown: true },
+        siteChoices: { "0": { ".example.com": { unknown: "allow" } } },
+      },
+      1,
+    ],
+    [
+      "global Allow beats site Refuse",
+      {
+        policy: { unknown: "allow" },
+        siteChoices: { "0": { ".example.com": { unknown: "refuse" } } },
+        siteChoiceAcks: { "0": { ".example.com": { unknown: true } } },
+      },
+      0,
+    ],
+  ]) {
+    reset();
+    Object.assign(mock.store, store);
+    const mystery = cookie("mystery_cookie", ".example.com", {
+      partitionKey: trueKey,
+    });
+    mock.cookies = [mystery];
+    await fireChanged(mystery);
+    assert.equal(mock.removeAttempts.length, expectedCount, label);
+    assert.deepEqual(
+      mock.cookies,
+      expectedCount === 1 ? [] : [mystery],
+      label
+    );
+    assert.deepEqual(
+      mock.cookieGetAllCalls,
+      expectedCount === 1
+        ? [
+            {
+              url: "https://example.com/",
+              name: "mystery_cookie",
+              storeId: "0",
+            },
+            {
+              url: "https://example.com/",
+              name: "mystery_cookie",
+              storeId: "0",
+              partitionKey: trueKey,
+            },
+          ]
+        : [],
+      label
+    );
+  }
+
+  reset();
+  mock.store.siteChoices = {
+    "0": { ".example.com": { analytics: "allow" } },
+  };
+  const httpOwn = cookie("_ga", ".example.com", {
+    partitionKey: {
+      topLevelSite: "http://example.com",
+      hasCrossSiteAncestor: false,
+    },
+  });
+  mock.cookies = [httpOwn];
+  await fireChanged(httpOwn);
+  assert.deepEqual(mock.removeAttempts, [], "HTTP own partition stays allowed");
+  assert.deepEqual(mock.cookieGetAllCalls, []);
+  assert.deepEqual(mock.cookies, [httpOwn]);
+
+  reset();
+  const insecure = cookie("_ga", ".example.com", {
+    path: "/account",
+    secure: false,
+  });
+  const secureParent = cookie("_ga", ".example.com", {
+    path: "/account",
+    secure: true,
+  });
+  mock.cookies = [secureParent, insecure];
+  await fireChanged(insecure);
+  assert.deepEqual(mock.removeAttempts, [
+    {
+      url: "http://example.com/account",
+      name: "_ga",
+      storeId: "0",
+    },
+  ]);
+  assert.deepEqual(mock.cookieGetAllCalls, [
+    {
+      url: "http://example.com/account",
+      name: "_ga",
+      storeId: "0",
+    },
+  ]);
+  assert.deepEqual(mock.cookies, [secureParent]);
+});
+
 test("step 4c B event and sweep preserve the complete partition key on rejection", async () => {
   const key = {
     topLevelSite: "https://example.com",
@@ -5540,6 +5816,104 @@ test("step 4c E sweep blocks a reach that contains a cookie that stays", async (
     );
     assert.deepEqual(mock.cookies, [apex]);
   }
+});
+
+test("step 4c2 E keyed sweeps protect an allowed ordinary parent", async () => {
+  for (const reverse of [false, true]) {
+    reset();
+    mockPage({ host: "www.example.com" });
+    mock.store.siteChoices = {
+      "0": {
+        "www.example.com": { analytics: "refuse" },
+        ".example.com": { analytics: "allow" },
+      },
+    };
+    const target = cookie("_ga", "www.example.com", {
+      hostOnly: true,
+      partitionKey: {
+        topLevelSite: "https://example.com",
+        hasCrossSiteAncestor: false,
+      },
+    });
+    const parent = cookie("_ga", ".example.com");
+    mock.cookies = reverse ? [parent, target] : [target, parent];
+
+    const result = await within(
+      sendMessage(sweepMsg("www.example.com", "analytics")),
+      `reverse=${reverse}: sweep`
+    );
+    assert.deepEqual(
+      result,
+      { removed: 0, kept: 1, failed: 0, blocked: 1 },
+      `reverse=${reverse}`
+    );
+    assert.deepEqual(mock.removeAttempts, [], `reverse=${reverse}`);
+    assert.deepEqual(
+      mock.cookies,
+      reverse ? [parent, target] : [target, parent],
+      `reverse=${reverse}`
+    );
+    assert.deepEqual(
+      mock.cookieGetAllCalls,
+      [
+        { storeId: "0", partitionKey: {} },
+        {
+          url: "https://www.example.com/",
+          name: "_ga",
+          storeId: "0",
+        },
+        {
+          url: "https://www.example.com/",
+          name: "_ga",
+          storeId: "0",
+          partitionKey: target.partitionKey,
+        },
+      ],
+      `reverse=${reverse}`
+    );
+  }
+
+  reset();
+  mockPage({ host: "www.example.com" });
+  mock.store.siteChoices = {
+    "0": {
+      "www.example.com": { analytics: "refuse" },
+      ".example.com": { analytics: "allow" },
+    },
+  };
+  const allowed = cookie("_ga", ".example.com");
+  mock.cookies = [allowed];
+  mock.getAllImpl = (details) => {
+    if (details.name) throw new Error("allowed cookie was looked up");
+    return mock.cookies.slice();
+  };
+  let result = await within(
+    sendMessage(sweepMsg("www.example.com", "analytics")),
+    "allowed lookup: sweep"
+  );
+  assert.deepEqual(result, { removed: 0, kept: 1, failed: 0 });
+  assert.deepEqual(mock.removeAttempts, []);
+  assert.deepEqual(mock.cookies, [allowed]);
+  assert.deepEqual(mock.cookieGetAllCalls, [
+    { storeId: "0", partitionKey: {} },
+  ]);
+
+  reset();
+  mockPage({ host: "example.com" });
+  mock.store.policy = { analytics: "refuse" };
+  const wrongStore = cookie("_ga", ".example.com", { storeId: "1" });
+  mock.cookies = [wrongStore];
+  mock.getAllImpl = () => [wrongStore];
+  result = await within(
+    sendMessage(sweepMsg("example.com", "analytics")),
+    "wrong store: sweep"
+  );
+  assert.deepEqual(result, { removed: 0, kept: 0, failed: 0 });
+  assert.deepEqual(mock.removeAttempts, []);
+  assert.deepEqual(mock.cookies, [wrongStore]);
+  assert.deepEqual(mock.cookieGetAllCalls, [
+    { storeId: "0", partitionKey: {} },
+  ]);
 });
 
 test("step 4c F sweep counts from the final cookie jar", async () => {
@@ -5766,6 +6140,51 @@ test("step 4c fix 1 sweep checks twins in the requested category", async () => {
   }
 });
 
+test("step 4c2 fix 1 sweep rejects unexpected lock answers", async () => {
+  for (const unexpected of [undefined, "unexpected"]) {
+    reset();
+    mockPage({ host: "example.com" });
+    await setSitePolicy(place("example.com"), "analytics", "refuse", {
+      acknowledge: true,
+    });
+    const removed = cookie("_ga", ".example.com");
+    const kept = cookie("_gid", ".example.com");
+    mock.cookies = [removed, kept];
+    let lockCalls = 0;
+    mock.lockImpl = (_name, callback) => {
+      lockCalls++;
+      return lockCalls === 1 ? callback() : Promise.resolve(unexpected);
+    };
+
+    const label = String(unexpected);
+    const result = await within(
+      sendMessage(sweepMsg("example.com", "analytics")),
+      `${label}: sweep`
+    );
+    assert.deepEqual(
+      result,
+      { removed: 1, kept: 0, failed: 0, error: true },
+      label
+    );
+    assert.deepEqual(mock.cookies, [kept], label);
+    assert.deepEqual(
+      mock.removeAttempts,
+      [{ url: "https://example.com/", name: "_ga", storeId: "0" }],
+      label
+    );
+    assert.deepEqual(
+      mock.cookieGetAllCalls,
+      [
+        { storeId: "0", partitionKey: {} },
+        { url: "https://example.com/", name: "_ga", storeId: "0" },
+        { url: "https://example.com/", name: "_gid", storeId: "0" },
+        { storeId: "0", partitionKey: {} },
+      ],
+      label
+    );
+  }
+});
+
 test("step 4c fix 2 event and sweep serialize the final checks with choice writes", async () => {
   for (const kind of ["event", "sweep"]) {
     reset();
@@ -5818,6 +6237,85 @@ test("step 4c fix 2 event and sweep serialize the final checks with choice write
     oldRead.resolve(oldState);
     await operation;
     assert.deepEqual(await saving, { ok: true }, kind);
+  }
+});
+
+test("step 4c2 fix 2 choice writes wait for removal to settle", async () => {
+  for (const kind of ["event", "sweep"]) {
+    for (const removalWorks of [true, false]) {
+      reset();
+      mockPage({ host: "example.com" });
+      await setSitePolicy(place("example.com"), "analytics", "refuse", {
+        acknowledge: true,
+      });
+      mock.setCalls = [];
+      const target = cookie("_ga", ".example.com");
+      mock.cookies = [target];
+      const removalStarted = deferred();
+      const releaseRemoval = deferred();
+      mock.removeImpl = (details) => {
+        removalStarted.resolve();
+        return releaseRemoval.promise.then(() => {
+          if (!removalWorks) throw new Error("removal rejected");
+          mock.cookies = [];
+          return details;
+        });
+      };
+      const operation =
+        kind === "event"
+          ? fireChanged(target)
+          : sendMessage(sweepMsg("example.com", "analytics"));
+      const label = `${kind}, success=${removalWorks}`;
+      await within(removalStarted.promise, `${label}: removal start`);
+
+      let saveDone = false;
+      const saving = setSitePolicy(
+        place("example.com"),
+        "analytics",
+        "allow"
+      ).then((answer) => {
+        saveDone = true;
+        return answer;
+      });
+      try {
+        await within(
+          new Promise((resolve) => setTimeout(resolve, 0)),
+          `${label}: save turn`
+        );
+        assert.equal(saveDone, false, `${label}: save waits`);
+        assert.deepEqual(mock.setCalls, [], `${label}: no early write`);
+      } finally {
+        releaseRemoval.resolve();
+      }
+      const result = await within(operation, `${label}: operation`);
+      assert.deepEqual(await within(saving, `${label}: save`), { ok: true }, label);
+      assert.equal(mock.removeAttempts.length, 1, label);
+      assert.deepEqual(
+        mock.removeAttempts[0],
+        {
+          url: "https://example.com/",
+          name: "_ga",
+          storeId: "0",
+        },
+        label
+      );
+      assert.deepEqual(
+        mock.cookies,
+        removalWorks ? [] : [target],
+        label
+      );
+      if (kind === "sweep") {
+        assert.deepEqual(
+          result,
+          removalWorks
+            ? { removed: 1, kept: 0, failed: 0 }
+            : { removed: 0, kept: 0, failed: 1 },
+          label
+        );
+      } else {
+        assert.equal(result, undefined, label);
+      }
+    }
   }
 });
 
@@ -6056,6 +6554,7 @@ test("step 4c J random jars keep safe cookies and count the real removals", asyn
   ];
   const seenHosts = new Set();
   const seenChoices = new Set();
+  const seenCases = new Set();
   const run = async (items, parentChoice) => {
     reset();
     mockPage({ host: "www.example.com" });
@@ -6151,12 +6650,41 @@ test("step 4c J random jars keep safe cookies and count the real removals", asyn
         `allowed parent ${index}`
       );
     }
+    if (parentChoice !== "refuse") {
+      assert.ok(
+        forward.remaining.includes(cookieId(parent)),
+        `${parentChoice} parent ${index}`
+      );
+      assert.ok(
+        forward.remaining.includes(cookieId(own)),
+        `${parentChoice} own ${index}`
+      );
+    }
+    if (
+      domain === ".www.example.com" ||
+      domain === "example.com" ||
+      (domain === ".example.com" && parentChoice !== "refuse")
+    ) {
+      assert.ok(
+        forward.remaining.includes(cookieId(trigger)),
+        `${domain}/${parentChoice} trigger ${index}`
+      );
+    }
+    seenCases.add(`${domain}/${parentChoice}`);
   }
   assert.deepEqual(
     [...seenHosts].sort(),
     domains.map(([domain]) => domain).sort()
   );
   assert.deepEqual([...seenChoices].sort(), ["allow", "default", "refuse"]);
+  assert.deepEqual(
+    [...seenCases].sort(),
+    domains
+      .flatMap(([domain]) =>
+        ["allow", "default", "refuse"].map((choice) => `${domain}/${choice}`)
+      )
+      .sort()
+  );
   assert.ok(performance.now() - start < 1000, "random jars stay under one second");
 });
 
