@@ -39,6 +39,8 @@ const EXPECTED_PACKAGED = [
   "src/content.js",
   "src/cookie-db.js",
   "src/icons/icon128.png",
+  "src/icons/icon16.png",
+  "src/icons/icon32.png",
   "src/icons/icon48.png",
   "src/page.js",
   "src/popup.css",
@@ -374,7 +376,7 @@ test("manifest has no unexpected entries or origins", () => {
     "default_title",
   ]);
   assert.equal(manifest.minimum_chrome_version, "130");
-  assert.deepEqual(Object.keys(manifest.icons).sort(), ["128", "48"]);
+  assert.deepEqual(Object.keys(manifest.icons).sort(), ["128", "16", "32", "48"]);
   assert.equal(manifest.content_scripts.length, 1);
   assert.deepEqual(
     Object.keys(manifest.content_scripts[0]).sort(),

@@ -24,6 +24,7 @@ header {
   border-bottom: 1px solid var(--line);
 }
 header h1 { margin: 0; font-size: 15px; }
+.logo { vertical-align: -2px; }
 .site { margin: 4px 0 0; color: var(--muted); font-size: 12px; word-break: break-all; }
 .site-note { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
 .block-toggle {

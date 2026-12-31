@@ -1,4 +1,4 @@
-# 🛡️ Cookie Cutter
+# <img src="src/icons/icon128.png" alt="" width="32" height="32" /> Cookie Cutter
 
 A Chrome, Edge and Brave extension focused on
 **cookies, cookie banners, and privacy notices** — it reads the cookies a site
@@ -90,4 +90,5 @@ enable *Developer mode* → *Load unpacked* → select `dist/`.
 
 **Firefox** is not supported yet.
 
-> Icons in `src/icons/` are solid-color placeholders — swap them for real art.
+The icon is our own pixel drawing. To change it, edit the drawing in
+`scripts/icons.mjs` and run `node scripts/icons.mjs`.
