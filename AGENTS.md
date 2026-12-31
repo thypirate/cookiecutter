@@ -77,7 +77,7 @@ Each agent has a role. Use this order for any change that needs a plan.
 
 ## This project
 
-Cookie Cutter is a browser extension that explains cookies, deletes refused ones and rejects cookie banners. Commands, code structure and known traps are in `CLAUDE.md`. Read it before you change code.
+cookiecutter is a browser extension that explains cookies, deletes refused ones and rejects cookie banners. Commands, code structure and known traps are in `CLAUDE.md`. Read it before you change code.
 
 - It runs on every page the user opens. A wrong click or a deleted login is worse than a missed banner. When in doubt, do nothing.
 - Never click a button unless it is inside a cookie banner. Never click "accept".

@@ -1,6 +1,6 @@
-# <img src="src/icons/icon128.png" alt="" width="32" height="32" /> Cookie Cutter
+# <img src="src/icons/icon128.png" alt="" width="32" height="32" /> cookiecutter
 
-Cookie Cutter is a browser extension for cookies and cookie banners.
+cookiecutter is a browser extension for cookies and cookie banners.
 It is for people who care about privacy and are tired of cookie banners and popups.
 
 ## What it does
@@ -35,7 +35,7 @@ npm run build
 Open your browser's extensions page, turn on Developer mode, choose "Load
 unpacked" and select `dist/`.
 
-Cookie Cutter is an early 0.2.0 release. It has not been tried on many real
+cookiecutter is an early 0.2.0 release. It has not been tried on many real
 sites yet, so use it first in a separate browser profile. Firefox is not
 supported yet.
 
@@ -43,10 +43,10 @@ supported yet.
 
 - Cookies the browser keeps separately for one site are only listed, not
   deleted.
-- Some banners stay open because Cookie Cutter does not click when it is
+- Some banners stay open because cookiecutter does not click when it is
   unsure.
-- A page may stay locked after Cookie Cutter hides its banner.
-- Cookie Cutter does not work in private windows yet.
+- A page may stay locked after cookiecutter hides its banner.
+- cookiecutter does not work in private windows yet.
 
 ## For developers
 
