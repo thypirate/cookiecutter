@@ -193,7 +193,7 @@ The single source of truth, persisted in `chrome.storage.local`.
   deletes a guess or unknown cookie.
 
 ### `src/page.ts` — shared page helpers
-The worker and the popup use the same five pure functions:
+The worker and the popup use the same six pure helpers:
 - **`pageOf(tab)`** returns `{ tabId, scheme, host }` for a tab with an integer
   `id` and a valid HTTP(S) address; otherwise `null`. `scheme` is `"http"` or
   `"https"` and `host` is the URL's hostname.
@@ -206,6 +206,9 @@ The worker and the popup use the same five pure functions:
   first, and the popup passes the answers to `choose` and `sweep` through it.
 - **`isPartitioned(cookie)`** returns true when `partitionKey` is neither
   `undefined` nor `null`.
+- **`hasWholeKey(cookie)`** returns true for an ordinary cookie. A separately
+  kept cookie needs its own non-empty text `topLevelSite` and its own boolean
+  `hasCrossSiteAncestor`.
 - **`isOwnPartition(page, cookie)`** returns true only when the partition key's
   own `hasCrossSiteAncestor` is exactly `false`, its own `topLevelSite` is a
   text of the form scheme and host only (no port, path or anything else), the
@@ -219,11 +222,29 @@ confirmed sweeps.**
 ```js
 browser.cookies.onChanged.addListener(({ cookie, removed, cause }) => { ... });
 ```
-When a cookie is freshly set, it `classify()`s it, reads `getState()` and calls
-`decide()` with `{ storeId: cookie.storeId, key: cookieKey(cookie) }`; only a
-`delete` result calls `cookies.remove()`. Removal events, non-explicit causes
-and a missing store are ignored. A separately kept (partitioned) cookie ends
-the event before the saved choices are read, so nothing deletes it before 4c.
+When a cookie is freshly set, the worker classifies it and reads `getState()`.
+If its own `placeOf(cookie)` decision is not `delete`, it stops without reading
+any cookie. Otherwise it reads the whole reach of one `cookies.remove`: ordinary
+cookies with the same name visible at the cookie's address, plus the unchanged
+partition key when the cookie is kept separately. Every cookie in that reach
+must still decide `delete` before one removal is sent. The fresh decision,
+reach check and removal run together under the `cookiecutter-choices` lock,
+so a choice write cannot finish inside that operation. Incomplete keys and
+missing or failed reach checks keep the cookie. Removal events, non-explicit
+causes and a missing store are ignored.
+
+`identity(cookie)` joins store, name, domain, `hostOnly`, path, `topLevelSite`
+and `hasCrossSiteAncestor`, never the value. `placeOf(cookie)` uses the cookie's
+store for ordinary and own-site separate cookies. A separate cookie inside
+another site uses an empty store, so only global and default choices count.
+`reachOf(cookie)` rejects a key that is not whole, reads ordinary cookies with
+`url`, `name` and `storeId`, and reads the exact unchanged partition key too
+when needed. It rejects another store and rejects the answer when the target
+cookie is missing.
+
+`removeCookie(cookie)` sends one call with the address, name and store, plus
+the unchanged whole key for a separate cookie. It never retries without that
+key and ignores the browser's return details.
 
 The popup only asks. The message listener passes both the message and the
 sender through `ownFields` first and uses only the results. The worker accepts
@@ -257,19 +278,26 @@ fine).
   an error answers `{ removed: 0, kept: 0, failed: 0, error: true }`. Then it
   answers zero counts and reads no cookies if the host's own key
   (`siteKeys(host)[0]`) is not explicitly refused by a site or global choice.
-  It reads `getAll({ storeId })`, without a partition key, so the browser
-  returns ordinary cookies only. It keeps only cookies in that store that
-  `covers` accepts. It skips any partitioned cookie, also when the browser
-  returns one without a key. It classifies each cookie again in the worker,
-  touches only that category, and decides each cookie with its own key. A
-  default Refuse never deletes anything in a sweep. Before each removal it
-  rereads the choices; it
-  stops if the host's own key is no longer an explicit Refuse, and otherwise
-  re-decides that cookie with its own key. It returns `{ removed, kept, failed }`;
-  a removal counts only when `cookies.remove` returns details, while null or a
-  thrown call counts as failed. If reading the state or cookies fails, the answer
-  carries `error: true` with the counts so far. It always answers the popup.
-  Error logging is omitted. Forged extra fields are ignored.
+  It reads `getAll({ storeId, partitionKey: {} })`. It accepts only cookies
+  covered by the page that are ordinary or kept separately for that page. It
+  touches only the requested category. A cookie is refused only when its own
+  site or global Refuse is explicit and `decide()` says `delete`; every other
+  cookie counts as kept. For each refused cookie, it reads the whole reach and
+  then, under the choice lock, reads the choices again, checks the same
+  category through the whole reach and sends the removal. It stops if the
+  host's own Refuse changed. It keeps a cookie whose own Refuse changed, and
+  blocks the removal when any cookie in the reach is not strictly refused.
+  A missing or failed reach is unchecked; a thrown removal does not stop later
+  cookies.
+  The worker reads the store once more after attempted removals or unchecked
+  rows and counts from that jar alone. Sent identities are counted first:
+  gone is `removed`, still present is `failed`. An unchecked identity counts as
+  `failed` only while it is still present. `blocked` and `kept` then count only
+  identities not already counted. Each identity counts once. If the last read
+  fails, the answer has `removed: 0`, `failed: 0` and `error: true`. It does
+  not read the jar one last time when nothing was attempted or unchecked. It
+  always answers the popup. Error logging is omitted. Forged extra fields are
+  ignored.
 
 
 ### `src/content.ts` — auto-reject cookie banners
@@ -350,12 +378,8 @@ What you see when you click the toolbar icon.
    differ, neither button is highlighted and **Mixed** appears. If a refused
    choice keeps cookies, a note says how many and why, for example “2 stay: we
    are not sure what they are.” It counts only cookies whose own choice is
-   Refuse. A separately kept cookie in a refused category that `decide()` would
-   otherwise delete counts under its own reason: for one, “1 stays: the browser
-   keeps it separately for this site, and we cannot delete it yet.”; for more,
-   “2 stay: the browser keeps them separately for this site, and we cannot
-   delete them yet.” A separate cookie that stays for another reason keeps
-   that reason's note. New UI is built with `createElement` and `textContent`.
+   Refuse. Separate own-site cookies are listed without a special note. New UI
+   is built with `createElement` and `textContent`.
 
 The popup no longer imports `setSitePolicy`. It keeps the page of the list it
 shows (`tabId`, `storeId`, `scheme`, `host`) and sends exactly that with every
@@ -381,25 +405,25 @@ present when it is not `undefined`. The popup checks the answer in this order:
 - `ok` is `false`, `needsWarning` is `true`, and no `error`: show the warning.
 - `ok` is `false` and no `needsWarning`: “Could not save your choice. Try again.”
 - Everything else, including `{}`, no answer, a rejected message or an unclear
-  or mixed answer: “Could not check if your choice was saved. Open Cookie
-  Cutter again.” No sweep.
+  or mixed answer: “Could not check if your choice was saved. Open
+  cookiecutter again.” No sweep.
 - `pageChanged` on a sweep: replace the list with the hint “Your choice is
   saved. The page changed, so the cookies already there were not cleaned up.
   Open cookiecutter again.”, set the label to “—”, remove the shared-cookie
   note, and do not refresh.
 
-The status says “Nothing to remove now.” only when nothing was removed and
-nothing failed. If a removal failed and none worked, it says “Could not remove
-N cookie(s).” If a sweep
-answer carries `error: true`, the status says “Could not check the cookies. Try
-again.” when nothing was removed, or “Removed N cookie(s). Could not check the
-rest.” when some were. No reply uses the first text, and so does an answer
-whose `removed` or `failed` is not a whole number of 0 or more. `refresh()` never
-writes the status line, so those results stay; when the tab, state or cookies
-cannot be read it shows “Could not check the cookies. Try again.” as a content
-hint instead. The footer explains that recognised cookies are deleted when refused
-unless the browser keeps them separately, guesses stay unless confirmed, and
-company-domain guesses always stay.
+The status joins applicable parts in this order: removed, failed, blocked and
+error. For one blocked cookie it says “1 stays: deleting it would also delete
+another cookie with the same name.” For more it says that count stays because
+deletion would also delete other cookies with the same name. An error joins
+“Could not check the rest.” An invalid `blocked` value says nothing. With no
+part it says “Nothing to remove now.” No reply, and an answer whose `removed` or
+`failed` is not a whole number of 0 or more, says “Could not check the cookies.
+Try again.” A truthy error with zero removed also uses that text. `refresh()`
+never writes the status line, so these results stay. The footer says recognised
+cookies are tried for deletion when refused unless that would also delete
+another cookie that stays; guesses stay unless confirmed, and company-domain
+guesses always stay.
 The checkbox calls `setAutoReject()`, read by the content script on the next
 page load; if saving fails, the box returns to its last saved value and keeps
 the save error text.

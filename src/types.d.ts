@@ -114,6 +114,7 @@ type SweepAnswer = {
   removed: number;
   kept: number;
   failed: number;
+  blocked?: number;
   error?: true;
   pageChanged?: true;
 };

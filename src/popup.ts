@@ -151,7 +151,7 @@ function warningText(category: Category): string {
 }
 
 function keptNoteText(
-  reason: DecisionOutcome["reason"] | "partitioned",
+  reason: DecisionOutcome["reason"],
   count: number
 ): string {
   const stays = count === 1 ? "stays" : "stay";
@@ -160,11 +160,6 @@ function keptNoteText(
   }
   if (reason === "domain-guess") {
     return `${count} ${stays}: we only guessed from the company’s domain.`;
-  }
-  if (reason === "partitioned") {
-    return count === 1
-      ? "1 stays: the browser keeps it separately for this site, and we cannot delete it yet."
-      : `${count} stay: the browser keeps them separately for this site, and we cannot delete them yet.`;
   }
   return `${count} ${stays}: we are not sure what ${
     count === 1 ? "it is" : "they are"
@@ -241,13 +236,9 @@ function render(
     section.appendChild(makeElement("p", "category-blurb", meta.blurb));
 
     if (!isNecessary) {
-      const counts = new Map<DecisionOutcome["reason"] | "partitioned", number>();
+      const counts = new Map<DecisionOutcome["reason"], number>();
       for (const row of rows) {
         if (row.choice.decision !== "refuse") continue;
-        if (isPartitioned(row.cookie) && row.decision.action === "delete") {
-          counts.set("partitioned", (counts.get("partitioned") || 0) + 1);
-          continue;
-        }
         if (row.decision.action !== "keep") continue;
         counts.set(
           row.decision.reason,
@@ -406,7 +397,7 @@ async function sweepAndReport(
   } catch {
     // No answer: the checks below say so.
   }
-  const { removed, failed, error, pageChanged } = ownFields(reply);
+  const { removed, failed, blocked, error, pageChanged } = ownFields(reply);
   if (pageChanged === true) {
     showPageChanged(PAGE_CHANGED_SWEEP_TEXT);
     return "stop";
@@ -415,10 +406,18 @@ async function sweepAndReport(
     setStatus("Could not check the cookies. Try again.");
     return "ok";
   }
-  if (error) setStatus(`Removed ${removed} cookie(s). Could not check the rest.`);
-  else if (removed > 0) setStatus(`Removed ${removed} cookie(s).`);
-  else if (failed > 0) setStatus(`Could not remove ${failed} cookie(s).`);
-  else setStatus("Nothing to remove now.");
+  const parts: string[] = [];
+  if (removed > 0) parts.push(`Removed ${removed} cookie(s).`);
+  if (failed > 0) parts.push(`Could not remove ${failed} cookie(s).`);
+  if (isCount(blocked) && blocked > 0) {
+    parts.push(
+      blocked === 1
+        ? "1 stays: deleting it would also delete another cookie with the same name."
+        : `${blocked} stay: deleting them would also delete other cookies with the same name.`
+    );
+  }
+  if (error) parts.push("Could not check the rest.");
+  setStatus(parts.join(" ") || "Nothing to remove now.");
   return "ok";
 }
 

@@ -41,8 +41,8 @@ supported yet.
 
 ## Known limits
 
-- Cookies the browser keeps separately for one site are only listed, not
-  deleted.
+- A refused cookie stays when deleting it would also delete another cookie
+  with the same name that you keep.
 - Some banners stay open because cookiecutter does not click when it is
   unsure.
 - A page may stay locked after cookiecutter hides its banner.

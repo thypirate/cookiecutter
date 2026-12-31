@@ -94,6 +94,95 @@ const snapshot = (keys) => {
   return out;
 };
 
+const ownKey = (value) =>
+  Boolean(value) &&
+  typeof value === "object" &&
+  !Array.isArray(value) &&
+  Object.prototype.hasOwnProperty.call(value, "topLevelSite") &&
+  Object.prototype.hasOwnProperty.call(value, "hasCrossSiteAncestor") &&
+  typeof value.topLevelSite === "string" &&
+  Boolean(value.topLevelSite) &&
+  typeof value.hasCrossSiteAncestor === "boolean";
+
+const sameKey = (left, right) =>
+  ownKey(left) &&
+  ownKey(right) &&
+  left.topLevelSite === right.topLevelSite &&
+  left.hasCrossSiteAncestor === right.hasCrossSiteAncestor;
+const sameTopSite = (left, right) =>
+  left &&
+  typeof left === "object" &&
+  !Array.isArray(left) &&
+  Object.prototype.hasOwnProperty.call(left, "topLevelSite") &&
+  typeof left.topLevelSite === "string" &&
+  right &&
+  typeof right === "object" &&
+  !Array.isArray(right) &&
+  Object.prototype.hasOwnProperty.call(right, "topLevelSite") &&
+  left.topLevelSite === right.topLevelSite;
+
+const visibleAt = (cookie, address) => {
+  if (!address) return true;
+  let url;
+  try {
+    url = new URL(address);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  const locallySecure =
+    url.protocol === "http:" &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if (cookie.secure && url.protocol !== "https:" && !locallySecure) return false;
+  const domain = String(cookie.domain || "").replace(/^\./, "");
+  const hostOnly =
+    typeof cookie.hostOnly === "boolean"
+      ? cookie.hostOnly
+      : !String(cookie.domain || "").startsWith(".");
+  if (
+    hostOnly
+      ? url.hostname !== domain
+      : !(url.hostname === domain || url.hostname.endsWith(`.${domain}`))
+  ) {
+    return false;
+  }
+  const path = cookie.path || "/";
+  const requestPath = url.pathname || "/";
+  return (
+    requestPath === path ||
+    (requestPath.startsWith(path) &&
+      (path.endsWith("/") || requestPath[path.length] === "/"))
+  );
+};
+
+const getAllMatches = (cookie, details) => {
+  if (!details) return true;
+  if (
+    details.storeId !== undefined &&
+    cookie.storeId !== details.storeId
+  ) {
+    return false;
+  }
+  if (details.name !== undefined && cookie.name !== details.name) return false;
+  if (!visibleAt(cookie, details.url)) return false;
+  const hasKey =
+    Object.prototype.hasOwnProperty.call(details, "partitionKey") &&
+    details.partitionKey !== undefined;
+  if (!hasKey) {
+    return cookie.partitionKey === undefined || cookie.partitionKey === null;
+  }
+  const key = details.partitionKey;
+  const empty =
+    key !== null &&
+    typeof key === "object" &&
+    !Array.isArray(key) &&
+    Object.keys(key).length === 0;
+  if (empty) return true;
+  return ownKey(key)
+    ? sameKey(cookie.partitionKey, key)
+    : sameTopSite(cookie.partitionKey, key);
+};
+
 const api = {
   storage: {
     local: {
@@ -124,28 +213,9 @@ const api = {
     getAll: (details) => {
       mock.cookieGetAllCalls.push(details ? { ...details } : details);
       if (mock.getAllImpl) return Promise.resolve(mock.getAllImpl(details));
-      let list = mock.cookies.slice();
-      if (details && details.storeId !== undefined) {
-        list = list.filter((c) => c.storeId === details.storeId);
-      }
-      const hasKey =
-        Boolean(details) &&
-        Object.prototype.hasOwnProperty.call(details, "partitionKey") &&
-        details.partitionKey !== undefined;
-      if (hasKey) {
-        const key = details.partitionKey;
-        const empty =
-          key !== null &&
-          typeof key === "object" &&
-          !Array.isArray(key) &&
-          Object.keys(key).length === 0;
-        if (!empty) throw new Error("unsupported partitionKey in test helper");
-      } else {
-        list = list.filter(
-          (c) => c.partitionKey === undefined || c.partitionKey === null
-        );
-      }
-      return Promise.resolve(list);
+      return Promise.resolve(
+        mock.cookies.filter((item) => getAllMatches(item, details))
+      );
     },
     getAllCookieStores: () => {
       mock.getAllCookieStoresCalls.push(true);
@@ -155,29 +225,40 @@ const api = {
       return Promise.resolve([{ id: "0", tabIds: [1] }]);
     },
     remove: (details) => {
-      mock.removeAttempts.push({
+      const attempt = {
         url: details?.url,
         name: details?.name,
         storeId: details?.storeId,
-      });
+      };
+      if (
+        details &&
+        Object.prototype.hasOwnProperty.call(details, "partitionKey") &&
+        details.partitionKey !== undefined
+      ) {
+        attempt.partitionKey = details.partitionKey;
+      }
+      mock.removeAttempts.push(attempt);
       if (mock.removeImpl) return mock.removeImpl(details);
       const { url, name, storeId } = details;
-      // Match the specific cookie by name + host, like the real API — not just
-      // by name (two sites can set a cookie of the same name).
-      const host = url ? new URL(url).hostname : null;
-      const ordinaryOnly =
-        details.partitionKey === undefined || details.partitionKey === null;
-      const matches = (c) =>
-        c.name === name &&
-        (!host || c.domain.replace(/^\./, "") === host) &&
-        (storeId === undefined || c.storeId === storeId) &&
-        (!ordinaryOnly ||
-          c.partitionKey === undefined ||
-          c.partitionKey === null);
-      if (!mock.cookies.some(matches)) return Promise.resolve(null);
-      mock.cookies = mock.cookies.filter((c) => !matches(c));
-      mock.removed.push(name);
-      return Promise.resolve({ name, url, storeId });
+      const hasKey =
+        Object.prototype.hasOwnProperty.call(details, "partitionKey") &&
+        details.partitionKey !== undefined;
+      const matches = (item) => {
+        if (item.name !== name) return false;
+        if (storeId !== undefined && item.storeId !== storeId) return false;
+        if (!visibleAt(item, url)) return false;
+        if (item.partitionKey === undefined || item.partitionKey === null) {
+          return true;
+        }
+        return hasKey && sameKey(item.partitionKey, details.partitionKey);
+      };
+      if (mock.cookies.some(matches)) {
+        mock.cookies = mock.cookies.filter((c) => !matches(c));
+        mock.removed.push(name);
+      }
+      const answer = { name, url, storeId };
+      if (hasKey) answer.partitionKey = details.partitionKey;
+      return Promise.resolve(answer);
     },
   },
   runtime: {

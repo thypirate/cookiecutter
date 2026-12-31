@@ -32,6 +32,21 @@ export function isPartitioned(cookie: unknown): boolean {
   return key !== undefined && key !== null;
 }
 
+export function hasWholeKey(cookie: unknown): boolean {
+  if (!cookie || typeof cookie !== "object") return false;
+  if (!isPartitioned(cookie)) return true;
+  const key = Reflect.get(cookie, "partitionKey");
+  if (!key || typeof key !== "object" || Array.isArray(key)) return false;
+  const whole = ownFields(key);
+  return (
+    Object.prototype.hasOwnProperty.call(whole, "topLevelSite") &&
+    Object.prototype.hasOwnProperty.call(whole, "hasCrossSiteAncestor") &&
+    typeof whole.topLevelSite === "string" &&
+    Boolean(whole.topLevelSite) &&
+    typeof whole.hasCrossSiteAncestor === "boolean"
+  );
+}
+
 export function isOwnPartition(page: unknown, cookie: unknown): boolean {
   if (!page || typeof page !== "object") return false;
   const scheme = (page as Record<string, unknown>).scheme;

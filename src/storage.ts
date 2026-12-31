@@ -74,7 +74,7 @@ export function isKnownCategory(category: unknown): category is Category {
 
 const CHOICE_LOCK = "cookiecutter-choices";
 
-async function withChoiceLock<T>(task: () => Promise<T>) {
+export async function withChoiceLock<T>(task: () => Promise<T>) {
   const locks =
     typeof navigator !== "undefined" && navigator ? navigator.locks : null;
   if (!locks || typeof locks.request !== "function") {

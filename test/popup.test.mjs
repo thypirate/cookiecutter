@@ -1763,7 +1763,7 @@ test("step 4b popup lists own partitioned cookies and reads them with an empty k
   assert.deepEqual(names, ["ownHost", "ownOne", "plainCookie"]);
 });
 
-test("step 4b popup shows the separate kept note for one and two cookies", async () => {
+test("step 4b popup lists separate cookies without the old kept note", async () => {
   const ownKey = {
     topLevelSite: "https://example.com",
     hasCrossSiteAncestor: false,
@@ -1773,12 +1773,8 @@ test("step 4b popup shows the separate kept note for one and two cookies", async
   });
   let section = sectionFor(elements, "Analytics");
   assert.ok(section);
-  let notes = byClass(section, "kept-note");
-  assert.equal(notes.length, 1);
-  assert.equal(
-    notes[0].textContent,
-    "1 stays: the browser keeps it separately for this site, and we cannot delete it yet."
-  );
+  assert.equal(byClass(section, "kept-note").length, 0);
+  assert.deepEqual(byClass(section, "name").map((node) => node.textContent), ["_ga"]);
 
   elements = await loadPopup({
     cookies: [
@@ -1788,11 +1784,10 @@ test("step 4b popup shows the separate kept note for one and two cookies", async
   });
   section = sectionFor(elements, "Analytics");
   assert.ok(section);
-  notes = byClass(section, "kept-note");
-  assert.equal(notes.length, 1);
-  assert.equal(
-    notes[0].textContent,
-    "2 stay: the browser keeps them separately for this site, and we cannot delete them yet."
+  assert.equal(byClass(section, "kept-note").length, 0);
+  assert.deepEqual(
+    byClass(section, "name").map((node) => node.textContent),
+    ["_ga", "_gid"]
   );
 });
 
@@ -1826,7 +1821,7 @@ test("step 4b popup keeps the guess note for a separate name guess and clears no
   assert.equal(byClass(section, "kept-note").length, 0);
 });
 
-test("step 4b popup keeps a separate cookie listed with its note after Refuse anyway", async () => {
+test("step 4b popup removes a separate cookie after Refuse anyway", async () => {
   const ownKey = {
     topLevelSite: "https://example.com",
     hasCrossSiteAncestor: false,
@@ -1844,20 +1839,14 @@ test("step 4b popup keeps a separate cookie listed with its note after Refuse an
   const warningEl = section.querySelector(".warning");
   assert.ok(warningEl);
   await click(buttonIn(warningEl, "Refuse anyway"));
-  assert.equal(mock.cookies.length, 1);
-  assert.equal(mock.cookies[0], separate);
-  assert.deepEqual(mock.removeAttempts, []);
+  assert.deepEqual(mock.cookies, []);
+  assert.equal(mock.removeAttempts.length, 1);
+  assert.deepEqual(mock.removeAttempts[0].partitionKey, ownKey);
   section = sectionFor(elements, "Analytics");
-  assert.ok(section);
+  assert.equal(section, undefined);
   assert.deepEqual(
-    byClass(section, "name").map((node) => node.textContent),
-    ["_ga"]
-  );
-  const notes = byClass(section, "kept-note");
-  assert.equal(notes.length, 1);
-  assert.equal(
-    notes[0].textContent,
-    "1 stays: the browser keeps it separately for this site, and we cannot delete it yet."
+    elements.status.textContent,
+    "Removed 1 cookie(s)."
   );
 });
 
@@ -1895,7 +1884,7 @@ test("step 4b2 good sweep counts keep their texts", async () => {
     [{ removed: 2, kept: 0, failed: 0 }, "Removed 2 cookie(s)."],
     [{ removed: 0, kept: 1, failed: 3 }, "Could not remove 3 cookie(s)."],
     [{ removed: 0, kept: 1, failed: 0 }, "Nothing to remove now."],
-    [{ removed: 2, kept: 0, failed: 1, error: true }, "Removed 2 cookie(s). Could not check the rest."],
+    [{ removed: 2, kept: 0, failed: 1, error: true }, "Removed 2 cookie(s). Could not remove 1 cookie(s). Could not check the rest."],
     [{ removed: 0, kept: 0, failed: 0, error: true }, "Could not check the cookies. Try again."],
   ]) {
     assert.equal(await sweepStatus(reply), text);
@@ -1906,4 +1895,74 @@ test("step 4b2 a changed page is reported even without counts", async () => {
   const elements = await popupAfterSweep({ pageChanged: true });
   assert.equal(elements.status.textContent, "");
   assert.match(elements.content.innerHTML, /The page changed, so the cookies already there were not cleaned up/);
+});
+
+test("step 4c H an Unidentified sweep removes only the confirmed unknown", async () => {
+  const login = baseCookie("sessionid", ".example.com");
+  const unknown = baseCookie("invented_cookie_4c", ".example.com");
+  const tracker = baseCookie("_ga", ".example.com");
+  const elements = await loadPopup({
+    cookies: [login, unknown, tracker],
+    setup: () => {
+      mock.sendMessageImpl = (msg) => sendToWorker(msg);
+    },
+  });
+  const section = sectionFor(elements, "Unidentified");
+  assert.ok(section);
+  await click(buttonIn(section, "Refuse"));
+  const warning = section.querySelector(".warning");
+  assert.ok(warning);
+  assert.deepEqual(mock.cookies, [login, unknown, tracker]);
+  assert.deepEqual(mock.removeAttempts, []);
+  await click(buttonIn(warning, "Refuse anyway"));
+  assert.deepEqual(mock.cookies, [login, tracker]);
+  assert.equal(elements.status.textContent, "Removed 1 cookie(s).");
+});
+
+test("step 4c L sweep status joins every applicable sentence", async () => {
+  const cases = [
+    [{ removed: 1, kept: 0, failed: 0 }, "Removed 1 cookie(s)."],
+    [{ removed: 0, kept: 0, failed: 2 }, "Could not remove 2 cookie(s)."],
+    [
+      { removed: 0, kept: 0, failed: 0, blocked: 1 },
+      "1 stays: deleting it would also delete another cookie with the same name.",
+    ],
+    [
+      { removed: 0, kept: 0, failed: 0, blocked: 3 },
+      "3 stay: deleting them would also delete other cookies with the same name.",
+    ],
+    [
+      { removed: 2, kept: 0, failed: 1, blocked: 3 },
+      "Removed 2 cookie(s). Could not remove 1 cookie(s). 3 stay: deleting them would also delete other cookies with the same name.",
+    ],
+    [
+      { removed: 2, kept: 0, failed: 1, blocked: 3, error: true },
+      "Removed 2 cookie(s). Could not remove 1 cookie(s). 3 stay: deleting them would also delete other cookies with the same name. Could not check the rest.",
+    ],
+  ];
+  for (const [reply, text] of cases) {
+    assert.equal(await sweepStatus(reply), text, JSON.stringify(reply));
+  }
+
+  const odd = [
+    undefined,
+    0,
+    -1,
+    1.5,
+    Number.MAX_SAFE_INTEGER + 1,
+    1e20,
+    NaN,
+    Infinity,
+    "1",
+    true,
+    {},
+    [1],
+  ];
+  for (const blocked of odd) {
+    assert.equal(
+      await sweepStatus({ removed: 0, kept: 0, failed: 0, blocked }),
+      "Nothing to remove now.",
+      String(blocked)
+    );
+  }
 });
