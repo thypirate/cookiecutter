@@ -2563,3 +2563,50 @@ test("2b hiding leaves overflow unchanged", () => {
   assert.deepEqual(doc.documentElement.removedProperties, []);
   assert.deepEqual(doc.body.removedProperties, []);
 });
+
+// ── Step 4b2: page elements without HTML methods ────────────────────────────
+// Real SVG elements have no click(), innerText, form, hidden, inert or value.
+function svgLink(options, label) {
+  const el = h("a", options, label);
+  for (const name of ["click", "innerText", "form", "hidden", "inert", "value", "disabled"]) {
+    Object.defineProperty(el, name, { value: undefined, configurable: true });
+  }
+  return el;
+}
+
+test("step 4b2 an SVG reject link never throws and its banner is hidden", () => {
+  const link = svgLink({ id: "onetrust-reject-all-handler" }, "Reject all");
+  const banner = h("div", { id: "onetrust-consent-sdk" }, h("p", {}, "We use cookies"), link);
+  const doc = makeDocument({ bodyChildren: [banner] });
+  const ctrl = runContentScript(doc);
+  ctrl.advance(4000);
+  assert.equal(isDisplayNone(banner), false);
+  ctrl.advance(4000);
+  assert.equal(totalClicks(doc), 0);
+  assert.equal(isDisplayNone(banner), true);
+  assert.deepEqual(ctrl.activeTimers(), { timeouts: 0, intervals: 0, total: 0 });
+});
+
+test("step 4b2 a real button that replaces the SVG link is still clicked", () => {
+  const link = svgLink({ id: "onetrust-reject-all-handler" }, "Reject all");
+  const banner = h("div", { id: "onetrust-consent-sdk" }, h("p", {}, "We use cookies"), link);
+  const doc = makeDocument({ bodyChildren: [banner] });
+  const ctrl = runContentScript(doc);
+  ctrl.advance(1200);
+  link.setAttribute("id", "gone");
+  const button = h("button", { id: "onetrust-reject-all-handler" }, "Reject all");
+  banner.appendChild(button);
+  ctrl.advance(800);
+  assert.equal(button.clickCount, 1);
+  assert.equal(totalClicks(doc), 1);
+});
+
+test("step 4b2 a known banner without a style object does not stop the others", () => {
+  const plain = h("div", { className: "banner-pt" }, h("p", {}, "Usamos cookies"));
+  plain.style = undefined;
+  const banner = h("div", { className: "banner-pt" }, h("p", {}, "Usamos cookies"));
+  const doc = makeDocument({ bodyChildren: [plain, banner] });
+  const ctrl = runContentScript(doc, { easylistHide: [".banner-pt"] });
+  ctrl.advance(8000);
+  assert.equal(isDisplayNone(banner), true);
+});

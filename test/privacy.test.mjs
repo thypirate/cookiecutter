@@ -15,6 +15,7 @@ import {
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
+import ts from "typescript";
 
 const ROOT = fileURLToPath(new URL("../dist", import.meta.url));
 const PROJECT_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -1058,4 +1059,109 @@ test("content.js stays offline when enabled, disabled, late or timed out", () =>
   assert.deepEqual(timedOut.clicked, []);
   assert.ok(timedOut.hidden.length > 0, "known banner was hidden");
   assert.equal(timedOut.state().timeoutCleared, true);
+});
+
+// ── Step 4b2: no source file reads a cookie value ───────────────────────────
+// content.ts is not checked here: it reads labels of page buttons, never cookies.
+function findValueReads(source) {
+  const file = ts.createSourceFile("probe.ts", source, ts.ScriptTarget.Latest, true);
+  const found = [];
+  const add = (node) => {
+    const { line } = file.getLineAndCharacterOfPosition(node.getStart());
+    found.push(`${line + 1}: ${node.getText().slice(0, 80)}`);
+  };
+  const nameIs = (node) =>
+    Boolean(node) && (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === "value";
+  // The left side of an assignment, such as ({ value } = cookie). Follows only
+  // the targets: a default value or a computed key is not a target.
+  const targets = (node) => {
+    if (ts.isParenthesizedExpression(node)) return targets(node.expression);
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      return targets(node.left);
+    }
+    if (ts.isArrayLiteralExpression(node)) return node.elements.forEach(targets);
+    if (ts.isSpreadElement(node)) return targets(node.expression);
+    if (!ts.isObjectLiteralExpression(node)) return;
+    for (const property of node.properties) {
+      if (nameIs(property.name)) add(property);
+      if (ts.isPropertyAssignment(property)) targets(property.initializer);
+    }
+  };
+  const visit = (node) => {
+    if (ts.isPropertyAccessExpression(node) && nameIs(node.name)) add(node);
+    if (ts.isStringLiteralLike(node) && node.text === "value") add(node);
+    if (
+      ts.isBindingElement(node) &&
+      ts.isObjectBindingPattern(node.parent) &&
+      !node.dotDotDotToken &&
+      nameIs(node.propertyName ?? node.name)
+    ) {
+      add(node);
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      targets(node.left);
+    }
+    if (ts.isForOfStatement(node)) targets(node.initializer);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
+}
+
+test("step 4b2 no source file reads a value field", () => {
+  const files = readdirSync(path.join(PROJECT_ROOT, "src")).filter(
+    (name) => name.endsWith(".ts") && !name.endsWith(".d.ts") && name !== "content.ts"
+  );
+  assert.deepEqual(files.sort(), [
+    "ai.ts", "background.ts", "browser.ts", "cookie-db.ts", "page.ts", "popup.ts", "storage.ts",
+  ]);
+  for (const name of files) assert.deepEqual(findValueReads(readProject(`src/${name}`)), [], name);
+});
+
+test("step 4b2 the value check finds every way to read it", () => {
+  for (const source of [
+    "cookie.value;",
+    "cookie?.value?.trim();",
+    "(cookie as any).value;",
+    'cookie["value"];',
+    "cookie[`value`];",
+    'if ("value" in cookie) keep();',
+    'Reflect.get(cookie, "value");',
+    'const key = "value"; cookie[key];',
+    "const { value } = cookie;",
+    "const { value: text } = cookie;",
+    'const { "value": text } = cookie;',
+    "const { cookie: { value } } = event;",
+    "function read({ value }: Partial<chrome.cookies.Cookie>) { return value; }",
+    "rows.forEach(({ value }) => keep(value));",
+    "rows.forEach((c) => c.value.trim());",
+    "let value; ({ value } = cookie);",
+    "let text; ({ value: text } = cookie);",
+    "for (const { value } of rows) keep(value);",
+    "let value; for ({ value } of rows) keep(value);",
+    "let value; ({ cookie: { value } } = event);",
+    "let value; ({ cookie: { value } = {} } = event);",
+    "let value; [{ value }] = rows;",
+    "let value; ({ value = 1 } = cookie);",
+    "({ row = cookie.value } = source);",
+  ]) {
+    assert.notDeepEqual(findValueReads(source), [], source);
+  }
+});
+
+test("step 4b2 the value check accepts names that only look alike", () => {
+  for (const source of [
+    "function set(value: unknown) { return value; }",
+    "Object.defineProperty(obj, key, { value, enumerable: true });",
+    "const { name, storeId } = cookie;",
+    "const { name: value } = cookie;",
+    "type Row = { value: string };",
+    "cookie.values; cookie.valueOf();",
+    "({ row = { value } } = source);",
+    "({ row: target = { value } } = source);",
+    "function other({ key, ...value }) { return value.count; }",
+    "({ key, ...value } = source);",
+  ]) {
+    assert.deepEqual(findValueReads(source), [], source);
+  }
 });

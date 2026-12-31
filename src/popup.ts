@@ -385,13 +385,17 @@ function showWarning(
   section.appendChild(warning);
 }
 
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 async function sweepAndReport(
   page: PopupPage,
   category: Category
 ): Promise<SaveResult> {
-  let res: UnknownRecord | null;
+  let reply: unknown = null;
   try {
-    res = await browser.runtime.sendMessage({
+    reply = await browser.runtime.sendMessage({
       type: "sweep",
       tabId: page.tabId,
       storeId: page.storeId,
@@ -400,26 +404,20 @@ async function sweepAndReport(
       category,
     });
   } catch {
-    res = null;
+    // No answer: the checks below say so.
   }
-  if (res && typeof res === "object" && res.pageChanged === true) {
+  const { removed, failed, error, pageChanged } = ownFields(reply);
+  if (pageChanged === true) {
     showPageChanged(PAGE_CHANGED_SWEEP_TEXT);
     return "stop";
   }
-  if (res?.error) {
-    if ((res.removed as number) > 0) {
-      setStatus(`Removed ${res.removed as number} cookie(s). Could not check the rest.`);
-    } else {
-      setStatus("Could not check the cookies. Try again.");
-    }
-    return "ok";
-  }
-  if (!res) {
+  if (!isCount(removed) || !isCount(failed) || (error && removed === 0)) {
     setStatus("Could not check the cookies. Try again.");
     return "ok";
   }
-  if (res.removed) setStatus(`Removed ${res.removed} cookie(s).`);
-  else if (res.failed) setStatus(`Could not remove ${res.failed} cookie(s).`);
+  if (error) setStatus(`Removed ${removed} cookie(s). Could not check the rest.`);
+  else if (removed > 0) setStatus(`Removed ${removed} cookie(s).`);
+  else if (failed > 0) setStatus(`Could not remove ${failed} cookie(s).`);
   else setStatus("Nothing to remove now.");
   return "ok";
 }

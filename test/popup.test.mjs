@@ -1860,3 +1860,50 @@ test("step 4b popup keeps a separate cookie listed with its note after Refuse an
     "1 stays: the browser keeps it separately for this site, and we cannot delete it yet."
   );
 });
+
+// ── Step 4b2: a sweep reply is checked before it is shown ───────────────────
+async function popupAfterSweep(reply) {
+  const elements = await loadPopup({
+    cookies: [baseCookie("madeUpName", ".example.com")],
+    setup: () => routeMessages(() => reply),
+  });
+  const section = sectionFor(elements, "Unidentified");
+  await click(buttonIn(section, "Refuse"));
+  await click(buttonIn(section.querySelector(".warning"), "Refuse anyway"));
+  return elements;
+}
+
+const sweepStatus = async (reply) => (await popupAfterSweep(reply)).status.textContent;
+
+test("step 4b2 a sweep reply without two real counts says the check failed", async () => {
+  const failed = "Could not check the cookies. Try again.";
+  const bad = [undefined, null, "2", "1", true, -1, 1.5, NaN, Infinity, {}, [3]];
+  for (const value of bad) {
+    for (const error of [undefined, true]) {
+      const label = `${String(value)} error=${error}`;
+      assert.equal(await sweepStatus({ removed: value, kept: 0, failed: 0, error }), failed, `removed ${label}`);
+      assert.equal(await sweepStatus({ removed: 2, kept: 0, failed: value, error }), failed, `failed ${label}`);
+    }
+  }
+  for (const reply of [undefined, null, {}, [], "ok", 1, true, { error: true }]) {
+    assert.equal(await sweepStatus(reply), failed, `reply ${JSON.stringify(reply)}`);
+  }
+});
+
+test("step 4b2 good sweep counts keep their texts", async () => {
+  for (const [reply, text] of [
+    [{ removed: 2, kept: 0, failed: 0 }, "Removed 2 cookie(s)."],
+    [{ removed: 0, kept: 1, failed: 3 }, "Could not remove 3 cookie(s)."],
+    [{ removed: 0, kept: 1, failed: 0 }, "Nothing to remove now."],
+    [{ removed: 2, kept: 0, failed: 1, error: true }, "Removed 2 cookie(s). Could not check the rest."],
+    [{ removed: 0, kept: 0, failed: 0, error: true }, "Could not check the cookies. Try again."],
+  ]) {
+    assert.equal(await sweepStatus(reply), text);
+  }
+});
+
+test("step 4b2 a changed page is reported even without counts", async () => {
+  const elements = await popupAfterSweep({ pageChanged: true });
+  assert.equal(elements.status.textContent, "");
+  assert.match(elements.content.innerHTML, /The page changed, so the cookies already there were not cleaned up/);
+});

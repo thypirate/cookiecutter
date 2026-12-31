@@ -201,7 +201,7 @@ The worker and the popup use the same five pure functions:
 - **`ownFields(value)`** returns a new object without a prototype that holds
   only the value's own fields. An array or anything that is not an object
   returns an empty object. The worker passes the message and sender through it
-  first, and the popup passes the answer to `choose` through it.
+  first, and the popup passes the answers to `choose` and `sweep` through it.
 - **`isPartitioned(cookie)`** returns true when `partitionKey` is neither
   `undefined` nor `null`.
 - **`isOwnPartition(page, cookie)`** returns true only when the partition key's
@@ -290,7 +290,8 @@ popup using two paths that share one safety check:
    native buttons or `input[type=button]` without a form owner (only a paired
    vendor control may be a link, with no href or a same-page `#`), visible,
    enabled, not inert, on-screen and not nested interactive. Accept labels are
-   never clicked.
+   never clicked. An element without a `click()` method, such as an SVG link,
+   is left alone, so its banner can still be hidden.
 4. **Hide fallback** — after 8 seconds of visible time, hide known banner
    containers — the curated CMP list plus the ~7,700 EasyList Cookie List
    selectors from `banner-db.js` — if nothing was clicked. It skips protected
@@ -390,7 +391,8 @@ nothing failed. If a removal failed and none worked, it says “Could not remove
 N cookie(s).” If a sweep
 answer carries `error: true`, the status says “Could not check the cookies. Try
 again.” when nothing was removed, or “Removed N cookie(s). Could not check the
-rest.” when some were; no reply uses the first text. `refresh()` never
+rest.” when some were. No reply uses the first text, and so does an answer
+whose `removed` or `failed` is not a whole number of 0 or more. `refresh()` never
 writes the status line, so those results stay; when the tab, state or cookies
 cannot be read it shows “Could not check the cookies. Try again.” as a content
 hint instead. The footer explains that recognised cookies are deleted when refused
