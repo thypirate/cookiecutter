@@ -8,7 +8,9 @@ a cookie travels from "set by a site" to "explained, decided on, and enforced."
 ## 1. Big picture
 
 Cookie Cutter is scoped to **cookies, cookie banners, and privacy
-notices** — nothing else (no network-level blocking):
+notices** — nothing else. Network-level tracker blocking was removed in
+0.2.0 to keep it focused on cookies and consent UI. Use a content blocker as
+well if you want request blocking:
 
 ```
                 ┌─────────────────────────────────────────────┐
