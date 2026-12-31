@@ -1,4 +1,4 @@
-// Draws the cookiecutter icon and writes src/icons/icon<size>.png.
+// Draws The Platter icon and writes src/icons/icon<size>.png.
 // The drawing is our own: a 16x16 pixel cookie with a bite. Each size is a
 // whole multiple of 16, so every pixel stays sharp.
 // Run: node scripts/icons.mjs

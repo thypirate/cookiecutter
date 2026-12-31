@@ -3,7 +3,7 @@
 // globalThis BEFORE the src modules are dynamically imported so that
 // src/browser.js binds to it.
 
-const EXTENSION_ID = "cookiecutter-test";
+const EXTENSION_ID = "the-platter-test";
 const POPUP_URL = `chrome-extension://${EXTENSION_ID}/src/popup.html`;
 
 export const mock = {

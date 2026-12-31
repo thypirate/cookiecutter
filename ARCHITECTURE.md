@@ -1,4 +1,4 @@
-# cookiecutter — Code Explained
+# The Platter — Code Explained
 
 A deep dive into how the extension is built: each file, the data model, and how
 a cookie travels from "set by a site" to "explained, decided on, and enforced."
@@ -7,7 +7,7 @@ a cookie travels from "set by a site" to "explained, decided on, and enforced."
 
 ## 1. Big picture
 
-cookiecutter is scoped to **cookies, cookie banners, and privacy
+The Platter is scoped to **cookies, cookie banners, and privacy
 notices** — nothing else. Network-level tracker blocking was removed in
 0.2.0 to keep it focused on cookies and consent UI. Use a content blocker as
 well if you want request blocking:
@@ -228,7 +228,7 @@ any cookie. Otherwise it reads the whole reach of one `cookies.remove`: ordinary
 cookies with the same name visible at the cookie's address, plus the unchanged
 partition key when the cookie is kept separately. Every cookie in that reach
 must still decide `delete` before one removal is sent. The fresh decision,
-reach check and removal run together under the `cookiecutter-choices` lock,
+reach check and removal run together under the `the-platter-choices` lock,
 so a choice write cannot finish inside that operation. Incomplete keys and
 missing or failed reach checks keep the cookie. Removal events, non-explicit
 causes and a missing store are ignored.
@@ -353,7 +353,7 @@ What you see when you click the toolbar icon.
 
 `popup.ts` flow on open (`refresh()`):
 1. Find the active tab and read its `id`, `url` and `incognito`. If
-   `incognito` is not exactly `false`, show “cookiecutter does not work in
+   `incognito` is not exactly `false`, show “The Platter does not work in
    private windows yet.”, read no cookies, save nothing and leave the
    auto-reject box disabled.
 2. Use `pageOf(tab)` to require an HTTP(S) URL and take its full host and
@@ -398,7 +398,7 @@ for that category only, then refresh.
 The answer to `choose` is passed through `ownFields` first. A field counts as
 present when it is not `undefined`. The popup checks the answer in this order:
 - `error` is `"page-changed"`: replace the list with the hint “The page changed.
-  Open cookiecutter again.”, set the label to “—”, remove the shared-cookie
+  Open The Platter again.”, set the label to “—”, remove the shared-cookie
   note, send no sweep, and do not refresh.
 - `ok` is `true`, no `error`, and no `needsWarning`: saved. Only this answer
   shows “Allowed.” or sends a sweep.
@@ -406,10 +406,10 @@ present when it is not `undefined`. The popup checks the answer in this order:
 - `ok` is `false` and no `needsWarning`: “Could not save your choice. Try again.”
 - Everything else, including `{}`, no answer, a rejected message or an unclear
   or mixed answer: “Could not check if your choice was saved. Open
-  cookiecutter again.” No sweep.
+  The Platter again.” No sweep.
 - `pageChanged` on a sweep: replace the list with the hint “Your choice is
   saved. The page changed, so the cookies already there were not cleaned up.
-  Open cookiecutter again.”, set the label to “—”, remove the shared-cookie
+  Open The Platter again.”, set the label to “—”, remove the shared-cookie
   note, and do not refresh.
 
 The status joins applicable parts in this order: removed, failed, blocked and

@@ -1,6 +1,6 @@
-# <img src="src/icons/icon128.png" alt="" width="32" height="32" /> cookiecutter
+# <img src="src/icons/icon128.png" alt="" width="32" height="32" /> The Platter
 
-cookiecutter is a browser extension for cookies and cookie banners.
+The Platter is a browser extension for cookies and cookie banners.
 It is for people who care about privacy and are tired of cookie banners and popups.
 
 ## What it does
@@ -35,7 +35,7 @@ npm run build
 Open your browser's extensions page, turn on Developer mode, choose "Load
 unpacked" and select `dist/`.
 
-cookiecutter is an early 0.2.0 release. It has not been tried on many real
+The Platter is an early 0.2.0 release. It has not been tried on many real
 sites yet, so use it first in a separate browser profile. Firefox is not
 supported yet.
 
@@ -43,10 +43,10 @@ supported yet.
 
 - A refused cookie stays when deleting it would also delete another cookie
   with the same name that you keep.
-- Some banners stay open because cookiecutter does not click when it is
+- Some banners stay open because The Platter does not click when it is
   unsure.
-- A page may stay locked after cookiecutter hides its banner.
-- cookiecutter does not work in private windows yet.
+- A page may stay locked after The Platter hides its banner.
+- The Platter does not work in private windows yet.
 
 ## For developers
 

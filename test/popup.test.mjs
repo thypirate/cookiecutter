@@ -681,7 +681,7 @@ test("step 4a1 private tabs and missing incognito show the private message and r
     );
     assert.match(
       elements.content.innerHTML,
-      /cookiecutter does not work in private windows yet\./
+      /The Platter does not work in private windows yet\./
     );
     assert.equal(mock.cookies.length, 1);
     assert.equal(mock.setCalls.length, 0);
@@ -783,7 +783,7 @@ test("step 4a1 round 1 group A popup on a final-dot host lists a shared final-do
 // ── Step 4a1 · Fix round 1: groups I to K ───────────────────────────────────
 test("step 4a1 round 1 group I popup stops before any read for bad tabs and stores", async () => {
   const privateHtml =
-    '<p class="hint">cookiecutter does not work in private windows yet.</p>';
+    '<p class="hint">The Platter does not work in private windows yet.</p>';
   const errorHtml =
     '<p class="hint">Could not check the cookies. Try again.</p>';
   const cases = [
@@ -1235,7 +1235,7 @@ test("step 4a2 page changed while the warning is open shows the page-changed hin
   await click(buttonIn(warningEl, "Refuse anyway"));
   assert.equal(
     elements.content.innerHTML,
-    '<p class="hint">The page changed. Open cookiecutter again.</p>'
+    '<p class="hint">The page changed. Open The Platter again.</p>'
   );
   assert.equal(elements["site-label"].textContent, "—");
   assert.equal(byClass(elements.header, "site-note").length, 0);
@@ -1279,7 +1279,7 @@ test("step 4a2 page changed between save and sweep shows the sweep page-changed 
   await click(buttonIn(warningEl, "Refuse anyway"));
   assert.equal(
     elements.content.innerHTML,
-    '<p class="hint">Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open cookiecutter again.</p>'
+    '<p class="hint">Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open The Platter again.</p>'
   );
   assert.equal(elements["site-label"].textContent, "—");
   assert.equal(byClass(elements.header, "site-note").length, 0);
@@ -1316,7 +1316,7 @@ test("step 4a2 no answer or unknown save answer shows the check-saved text", asy
     await click(buttonIn(section, "Allow"));
     assert.equal(
       elements.status.textContent,
-      "Could not check if your choice was saved. Open cookiecutter again.",
+      "Could not check if your choice was saved. Open The Platter again.",
       label
     );
     assert.equal(mock.setCalls.length, 0, `${label}: no write`);
@@ -1345,7 +1345,7 @@ test("step 4a2 no answer or unknown save answer shows the check-saved text", asy
   await click(buttonIn(warningEl, "Refuse anyway"));
   assert.equal(
     elements.status.textContent,
-    "Could not check if your choice was saved. Open cookiecutter again."
+    "Could not check if your choice was saved. Open The Platter again."
   );
   assert.equal(mock.setCalls.length, 0);
   assert.deepEqual(mock.store, {});
@@ -1387,10 +1387,10 @@ test("step 4a2 a worker that only says no writes nothing from the popup", async 
 
 test("step 4a2 round 1 group A popup rejects mixed or unclear save answers for every click", async () => {
   const checkText =
-    "Could not check if your choice was saved. Open cookiecutter again.";
+    "Could not check if your choice was saved. Open The Platter again.";
   const saveText = "Could not save your choice. Try again.";
   const pageChangedHtml =
-    '<p class="hint">The page changed. Open cookiecutter again.</p>';
+    '<p class="hint">The page changed. Open The Platter again.</p>';
   const replies = [
     {
       label: "ok true with error",
@@ -1626,7 +1626,7 @@ test("step 4a2 round 1 group F page-changed on Allow and the first Refuse stops"
     await click(buttonIn(section, action));
     assert.equal(
       elements.content.innerHTML,
-      '<p class="hint">The page changed. Open cookiecutter again.</p>',
+      '<p class="hint">The page changed. Open The Platter again.</p>',
       `${action}: hint`
     );
     assert.equal(elements["site-label"].textContent, "—", `${action}: label`);
@@ -1660,7 +1660,7 @@ test("step 4a2 round 1 group F a saved Refuse stops when the sweep says the page
   await click(buttonIn(section, "Refuse"));
   assert.equal(
     elements.content.innerHTML,
-    '<p class="hint">Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open cookiecutter again.</p>'
+    '<p class="hint">Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open The Platter again.</p>'
   );
   assert.equal(elements["site-label"].textContent, "—");
   assert.equal(byClass(elements.header, "site-note").length, 0);
@@ -1705,7 +1705,7 @@ test("step 4a2 round 1 group F the page-changed hint stays after the status time
     await click(buttonIn(section, "Refuse"));
     assert.equal(chooseCount, 2);
     const hintHtml =
-      '<p class="hint">Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open cookiecutter again.</p>';
+      '<p class="hint">Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open The Platter again.</p>';
     assert.equal(elements.content.innerHTML, hintHtml);
     for (const timer of timers.splice(0)) timer.fn();
     await settle();
