@@ -280,10 +280,10 @@ function render(
 
 const SAVE_ERROR_TEXT = "Could not save your choice. Try again.";
 const CHECK_SAVED_TEXT =
-  "Could not check if your choice was saved. Open Cookie Cutter again.";
-const PAGE_CHANGED_SAVE_TEXT = "The page changed. Open Cookie Cutter again.";
+  "Could not check if your choice was saved. Open cookiecutter again.";
+const PAGE_CHANGED_SAVE_TEXT = "The page changed. Open cookiecutter again.";
 const PAGE_CHANGED_SWEEP_TEXT =
-  "Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open Cookie Cutter again.";
+  "Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open cookiecutter again.";
 
 async function sendChoose(
   page: PopupPage,
@@ -459,7 +459,7 @@ async function refresh(): Promise<void> {
     return;
   }
   if (tab.incognito !== false) {
-    showHint("Cookie Cutter does not work in private windows yet.");
+    showHint("cookiecutter does not work in private windows yet.");
     return;
   }
   const page = pageOf(tab);

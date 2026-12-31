@@ -72,7 +72,7 @@ export function isKnownCategory(category: unknown): category is Category {
   return typeof category === "string" && hasOwn(DEFAULT_POLICY, category);
 }
 
-const CHOICE_LOCK = "cookie-cutter-choices";
+const CHOICE_LOCK = "cookiecutter-choices";
 
 async function withChoiceLock<T>(task: () => Promise<T>) {
   const locks =
