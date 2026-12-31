@@ -36,6 +36,8 @@ const SITE_NOTE_TEXT =
   "Your choice also covers cookies this site shares with related addresses. The last choice wins.";
 
 let savedAutoReject = true;
+let autoRejectKnown = false;
+let actionBusy = false;
 let siteNote: HTMLElement | null = null;
 
 function updateSiteNote(host: string | null): void {
@@ -59,18 +61,18 @@ function updateSiteNote(host: string | null): void {
   }
 }
 
-$autoReject.addEventListener("change", async () => {
-  if ($autoReject.disabled) return;
+$autoReject.addEventListener("change", () => {
   const next = $autoReject.checked;
-  try {
-    await setAutoReject(next);
-  } catch {
+  return runAction($autoReject, async () => {
+    try {
+      await setAutoReject(next);
+      savedAutoReject = next;
+      setStatus(next ? "Auto-reject on (reload pages)." : "Auto-reject off.");
+    } catch {
+      setStatus("Could not save your choice. Try again.");
+    }
     $autoReject.checked = savedAutoReject;
-    setStatus("Could not save your choice. Try again.");
-    return;
-  }
-  savedAutoReject = next;
-  setStatus(next ? "Auto-reject on (reload pages)." : "Auto-reject off.");
+  });
 });
 
 const CATEGORY_ORDER: Category[] = [
@@ -81,6 +83,7 @@ const CATEGORY_ORDER: Category[] = [
   "social",
   "unknown",
 ];
+const POPUP_DECISIONS: Decision[] = ["allow", "refuse"];
 
 function groupByCategory(cookies: SafeCookie[]): CookieGroups {
   const groups: CookieGroups = Object.create(null);
@@ -130,7 +133,39 @@ async function enrichUnknown(groups: CookieGroups): Promise<CookieGroups> {
 
 function setStatus(text: string): void {
   $status.textContent = text;
-  if (text) setTimeout(() => (($status.textContent = "")), 2500);
+}
+
+function lockControls(locked: boolean): void {
+  for (const button of $content.querySelectorAll("button")) {
+    button.disabled = locked;
+  }
+  $autoReject.disabled = locked || !autoRejectKnown;
+}
+
+async function runAction(
+  control: HTMLButtonElement | HTMLInputElement,
+  action: () => Promise<void>
+): Promise<void> {
+  if (actionBusy || control.disabled || !control.isConnected) return;
+  actionBusy = true;
+  setStatus("");
+  lockControls(true);
+  try {
+    await action();
+  } finally {
+    actionBusy = false;
+    lockControls(false);
+  }
+}
+
+function onSingleClick(
+  button: HTMLButtonElement,
+  action: () => Promise<void>
+): void {
+  button.addEventListener("click", (event) => {
+    if (event.detail > 1) return;
+    return runAction(button, action);
+  });
 }
 
 function makeElement<K extends keyof HTMLElementTagNameMap>(
@@ -146,8 +181,8 @@ function makeElement<K extends keyof HTMLElementTagNameMap>(
 
 function warningText(category: Category): string {
   return category === "unknown"
-    ? "We don’t know what these cookies do. Deleting them could log you out of this site."
-    : "Some of these are only a guess from the cookie’s name. Deleting a wrong guess could break part of this site.";
+    ? "If you refuse, we may delete cookies we don’t know, now and later. That could log you out of this site."
+    : "If you refuse, we may delete cookies we only guess about from their name, now and later. A wrong guess could break part of this site.";
 }
 
 function keptNoteText(
@@ -166,6 +201,65 @@ function keptNoteText(
   }.`;
 }
 
+function scopeText(cookie: SafeCookie): string {
+  const domain = cookie.domain.replace(/^\./, "");
+  let text = cookie.hostOnly
+    ? `Only on ${domain}`
+    : `Shared across ${domain}`;
+  if (cookie.path !== "/") text += `, only under ${cookie.path}`;
+  if (isPartitioned(cookie)) {
+    text += " · kept separately by the browser";
+  }
+  return text;
+}
+
+function makeCategorySection(
+  page: PopupPage,
+  category: Category,
+  count: number,
+  choices: Array<Decision | undefined>
+): HTMLElement {
+  const decisions = new Set<Decision | "none">(
+    choices.map((choice) => choice ?? "none")
+  );
+  const mixed = decisions.size > 1;
+  const effective = mixed ? null : [...decisions][0];
+  const section = makeElement("section", "category");
+  const head = makeElement("div", "category-head");
+  const title = makeElement(
+    "span",
+    "category-title",
+    CATEGORIES[category].label
+  );
+  title.appendChild(makeElement("span", "count", ` (${count})`));
+  head.appendChild(title);
+
+  if (category === "necessary") {
+    head.appendChild(makeElement("span", "always-kept", "Always kept"));
+  } else {
+    if (mixed) head.appendChild(makeElement("span", "mixed", "Mixed"));
+    const toggle = makeElement("span", "toggle");
+    for (const choice of POPUP_DECISIONS) {
+      const btn = makeElement(
+        "button",
+        effective === choice ? "on" : "",
+        choice === "allow" ? "Allow" : "Refuse"
+      );
+      btn.setAttribute("type", "button");
+      btn.setAttribute("data-decision", choice);
+      onSingleClick(btn, () =>
+        choice === "allow"
+          ? onAllow(section, page, category)
+          : onRefuseClick(section, page, category)
+      );
+      toggle.appendChild(btn);
+    }
+    head.appendChild(toggle);
+  }
+  section.appendChild(head);
+  return section;
+}
+
 function render(
   host: string,
   storeId: string,
@@ -175,13 +269,13 @@ function render(
 ): void {
   $site.textContent = host;
   updateSiteNote(host);
-  $content.innerHTML = "";
+  $content.replaceChildren();
 
-  const hostPlace = { storeId, host };
   const present = CATEGORY_ORDER.filter((c) => groups[c]?.length);
   if (!present.length) {
-    $content.innerHTML = `<p class="hint">No cookies found for this site. 🎉</p>`;
-    return;
+    $content.replaceChildren(
+      makeElement("p", "hint", "No cookies found for this site. 🎉")
+    );
   }
 
   for (const cat of present) {
@@ -195,44 +289,13 @@ function render(
         decision: decide(state, place, entry.info),
       };
     });
-    const decisions = new Set<Decision | "none">(
-      rows.map((row) =>
-        row.choice.decision === "allow" || row.choice.decision === "refuse"
-          ? row.choice.decision
-          : "none"
-      )
-    );
-    const mixed = decisions.size > 1;
-    const effective = mixed ? null : [...decisions][0];
     const isNecessary = cat === "necessary";
-
-    const section = makeElement("section", "category");
-    const head = makeElement("div", "category-head");
-    const title = makeElement("span", "category-title", meta.label);
-    title.appendChild(makeElement("span", "count", ` (${rows.length})`));
-    head.appendChild(title);
-
-    if (isNecessary) {
-      head.appendChild(makeElement("span", "always-kept", "Always kept"));
-    } else {
-      if (mixed) head.appendChild(makeElement("span", "mixed", "Mixed"));
-      const toggle = makeElement("span", "toggle");
-      for (const choice of ["allow", "refuse"] as const) {
-        const btn = makeElement(
-          "button",
-          effective === choice ? "on" : "",
-          choice === "allow" ? "Allow" : "Refuse"
-        );
-        btn.setAttribute("data-decision", choice);
-        btn.addEventListener("click", () => {
-          if (choice === "allow") onAllow(section, page, cat);
-          else onRefuseClick(section, page, cat);
-        });
-        toggle.appendChild(btn);
-      }
-      head.appendChild(toggle);
-    }
-    section.appendChild(head);
+    const section = makeCategorySection(
+      page,
+      cat,
+      rows.length,
+      rows.map((row) => row.choice.decision)
+    );
     section.appendChild(makeElement("p", "category-blurb", meta.blurb));
 
     if (!isNecessary) {
@@ -256,6 +319,7 @@ function render(
     for (const { cookie, info } of rows) {
       const row = makeElement("div", "cookie");
       row.appendChild(makeElement("div", "name", cookie.name));
+      row.appendChild(makeElement("div", "scope", scopeText(cookie)));
       row.appendChild(
         makeElement("div", `desc${info.ai ? " ai" : ""}`, info.desc)
       );
@@ -265,6 +329,31 @@ function render(
       list.appendChild(row);
     }
     section.appendChild(list);
+    $content.appendChild(section);
+  }
+
+  const presentSet = new Set<Category>(present);
+  const empty = CATEGORY_ORDER.filter(
+    (category) => category !== "necessary" && !presentSet.has(category)
+  );
+  if (empty.length) {
+    $content.appendChild(
+      makeElement(
+        "p",
+        "empty-note",
+        "No cookies in these categories now. You can still choose:"
+      )
+    );
+  }
+  for (const category of empty) {
+    const section = makeCategorySection(
+      page,
+      category,
+      0,
+      siteKeys(host).map(
+        (key) => choiceFor(state, { storeId, key }, category).decision
+      )
+    );
     $content.appendChild(section);
   }
 }
@@ -299,7 +388,7 @@ async function sendChoose(
 }
 
 function showHint(text: string): void {
-  $content.innerHTML = `<p class="hint">${text}</p>`;
+  $content.replaceChildren(makeElement("p", "hint", text));
   $site.textContent = "—";
 }
 
@@ -357,16 +446,17 @@ function showWarning(
 
   const confirm = makeElement("button", "confirm-refuse", "Refuse anyway");
   confirm.setAttribute("type", "button");
-  confirm.addEventListener("click", async () => {
+  onSingleClick(confirm, async () => {
     const saved = await saveChoice(section, page, category, "refuse", true);
     if (saved !== "ok") return;
     const swept = await sweepAndReport(page, category);
-    if (swept !== "stop") await refresh();
+    if (swept !== "stop") await refresh(page);
   });
 
   const cancel = makeElement("button", "cancel-refuse", "Cancel");
   cancel.setAttribute("type", "button");
   cancel.addEventListener("click", () => {
+    if (cancel.disabled || !cancel.isConnected) return;
     warning.remove();
   });
 
@@ -397,12 +487,17 @@ async function sweepAndReport(
   } catch {
     // No answer: the checks below say so.
   }
-  const { removed, failed, blocked, error, pageChanged } = ownFields(reply);
+  const { removed, kept, failed, blocked, error, pageChanged } = ownFields(reply);
   if (pageChanged === true) {
     showPageChanged(PAGE_CHANGED_SWEEP_TEXT);
     return "stop";
   }
-  if (!isCount(removed) || !isCount(failed) || (error && removed === 0)) {
+  if (
+    !isCount(removed) ||
+    !isCount(kept) ||
+    !isCount(failed) ||
+    (error && removed === 0)
+  ) {
     setStatus("Could not check the cookies. Try again.");
     return "ok";
   }
@@ -429,7 +524,7 @@ async function onAllow(
   const saved = await saveChoice(section, page, category, "allow", false);
   if (saved !== "ok") return;
   setStatus("Allowed.");
-  await refresh();
+  await refresh(page);
 }
 
 async function onRefuseClick(
@@ -440,11 +535,10 @@ async function onRefuseClick(
   const saved = await saveChoice(section, page, category, "refuse", false);
   if (saved !== "ok") return;
   const swept = await sweepAndReport(page, category);
-  if (swept !== "stop") await refresh();
+  if (swept !== "stop") await refresh(page);
 }
 
-async function refresh(): Promise<void> {
-  $autoReject.disabled = true;
+async function refresh(shown: PopupPage | null = null): Promise<void> {
   updateSiteNote(null);
   let tab: Unchecked<chrome.tabs.Tab> | undefined;
   try {
@@ -458,11 +552,13 @@ async function refresh(): Promise<void> {
     return;
   }
   if (tab.incognito !== false) {
+    autoRejectKnown = false;
     showHint("The Platter does not work in private windows yet.");
     return;
   }
   const page = pageOf(tab);
   if (!page) {
+    autoRejectKnown = false;
     showHint("Open a normal web page to inspect its cookies.");
     return;
   }
@@ -478,15 +574,25 @@ async function refresh(): Promise<void> {
     showHint("Could not check the cookies. Try again.");
     return;
   }
+  const refreshed = { ...page, storeId };
+  if (
+    shown &&
+    (refreshed.tabId !== shown.tabId ||
+      refreshed.storeId !== shown.storeId ||
+      refreshed.scheme !== shown.scheme ||
+      refreshed.host !== shown.host)
+  ) {
+    showPageChanged(PAGE_CHANGED_SAVE_TEXT);
+    return;
+  }
   const host = page.host;
-  $site.textContent = host;
   let state;
   let cookies: SafeCookie[];
   try {
     state = await getState();
+    autoRejectKnown = true;
     savedAutoReject = Boolean(state.autoReject);
     $autoReject.checked = savedAutoReject;
-    $autoReject.disabled = false;
     const all: SafeCookie[] = await browser.cookies.getAll({ storeId, partitionKey: {} });
     cookies = all.filter(
       (cookie) =>
@@ -496,16 +602,22 @@ async function refresh(): Promise<void> {
         (!isPartitioned(cookie) || isOwnPartition(page, cookie))
     );
   } catch {
-    $content.innerHTML = `<p class="hint">Could not check the cookies. Try again.</p>`;
+    showHint("Could not check the cookies. Try again.");
     return;
   }
+  $site.textContent = host;
   const groups = await enrichUnknown(groupByCategory(cookies));
-  render(host, storeId, state, groups, {
-    tabId: page.tabId,
-    storeId,
-    scheme: page.scheme,
-    host,
-  });
+  render(host, storeId, state, groups, refreshed);
 }
 
-refresh();
+async function start(): Promise<void> {
+  actionBusy = true;
+  try {
+    await refresh();
+  } finally {
+    actionBusy = false;
+    lockControls(false);
+  }
+}
+
+start();

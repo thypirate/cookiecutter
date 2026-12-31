@@ -365,21 +365,33 @@ What you see when you click the toolbar icon.
    store that `covers(host, cookie)` accepts and that are either ordinary or
    pass `isOwnPartition(page, cookie)`. Foreign separate cookies, ones with a
    cross-site ancestor and sibling-site ones are ignored;
-   `groupByCategory()` via `classify()`. The
-   site label shows the full host. When the host has more than one key, one
-   note under the label says the choice also covers shared cookies and the last
-   choice wins.
+   `groupByCategory()` via `classify()`. The site label shows the full host.
+   When the host has more than one key, one note under the label says the
+   choice also covers shared cookies and the last choice wins. The box is
+   known only after a good state read. A failed first read stays unknown and
+   disabled; a failed later tab, store or state read leaves a known box at its
+   saved value. A private or non-web page makes the box unknown.
 4. `enrichUnknown()` — hand any `unknown` cookies to the AI placeholder (no-op
    today).
-5. `render()` — one section per category with a count, blurb, each cookie's
-   name, description and `🏢 owner`. Necessary has no buttons and says
-   **Always kept**. Other categories show **Allow/Refuse** with the effective
-   choice highlighted. Each row is decided with its own key; when those choices
-   differ, neither button is highlighted and **Mixed** appears. If a refused
-   choice keeps cookies, a note says how many and why, for example “2 stay: we
-   are not sure what they are.” It counts only cookies whose own choice is
-   Refuse. Separate own-site cookies are listed without a special note. New UI
-   is built with `createElement` and `textContent`.
+5. `render()` — one section per present category with a count, blurb, each
+   cookie's name, a scope line, description and `🏢 owner`. The scope line says
+   whether the cookie is host-only or shared, adds a path restriction when one
+   is present, and marks cookies kept separately by the browser. Necessary has
+   no buttons and says **Always kept**. Other categories show **Allow/Refuse**
+   with the effective choice highlighted. Each row is decided with its own key;
+   when those choices differ, neither button is highlighted and **Mixed**
+   appears. If a refused choice keeps cookies, a note says how many and why. It
+   counts only cookies whose own choice is Refuse. Separate own-site cookies
+   are listed without a special note.
+
+   After the present categories, an empty note introduces every other category
+   except Necessary. Each gets a title, `(0)`, **Allow/Refuse**, and Mixed when
+   the site's keys disagree, but no description, note or cookie rows. The same
+   controls remain available when the jar is empty, below “No cookies found for
+   this site. 🎉”. Each cookie's separate scope line is directly under its
+   name. Hint pages do not get these controls. All UI is built with
+   `createElement`, `textContent`, `appendChild` and `replaceChildren`; popup
+   text never uses `innerHTML`.
 
 The popup no longer imports `setSitePolicy`. It keeps the page of the list it
 shows (`tabId`, `storeId`, `scheme`, `host`) and sends exactly that with every
@@ -390,10 +402,25 @@ Allow and removes any saved acknowledgement. Clicking Refuse sends the same
 message with `decision: "refuse"` and `acknowledge: false`. If the shared rule
 needs a warning, an inline warning appears inside the category with **Refuse
 anyway** and **Cancel**. Unidentified uses its own warning text; other
-categories use the guess warning. Cancel writes and sends nothing. Refuse anyway
+categories use the guess warning. The text says what may be deleted now and
+later, so it is also true for an empty category. Cancel writes and sends nothing. Refuse anyway
 sends the choose message with `{ acknowledge: true }`; only after `ok: true`
 does the popup send `{ type: "sweep", tabId, storeId, scheme, host, category }`
 for that category only, then refresh.
+
+One shared busy state wraps Allow, Refuse, Refuse anyway and the auto-reject
+box. A second action returns at once. Actions reject disabled or detached
+controls. Allow, Refuse and Refuse anyway also ignore repeat mouse clicks
+(`detail > 1`) while keeping keyboard activation. The helper clears the status, disables every current button
+including Cancel and the box, awaits the action, and unlocks the buttons and
+box together in `finally`, after the listing finishes or the action fails. A
+status stays until the next action or auto-reject change clears it; there is no
+short timer.
+
+After a successful Allow or sweep, `refresh()` compares the new tab, store,
+scheme and host with the page shown for that action. Any difference shows “The
+page changed. Open The Platter again.” and keeps the action's status, without
+putting that status under a new site's name.
 
 The answer to `choose` is passed through `ownFields` first. A field counts as
 present when it is not `undefined`. The popup checks the answer in this order:
@@ -417,16 +444,18 @@ error. For one blocked cookie it says “1 stays: deleting it would also delete
 another cookie with the same name.” For more it says that count stays because
 deletion would also delete other cookies with the same name. An error joins
 “Could not check the rest.” An invalid `blocked` value says nothing. With no
-part it says “Nothing to remove now.” No reply, and an answer whose `removed` or
-`failed` is not a whole number of 0 or more, says “Could not check the cookies.
-Try again.” A truthy error with zero removed also uses that text. `refresh()`
+part it says “Nothing to remove now.” No reply, and an answer whose `removed`,
+`kept` or `failed` is not a safe whole number of 0 or more, says “Could not
+check the cookies. Try again.” A truthy error with zero removed also uses that
+text. `refresh()`
 never writes the status line, so these results stay. The footer says recognised
 cookies are tried for deletion when refused unless that would also delete
 another cookie that stays; guesses stay unless confirmed, and company-domain
 guesses always stay.
 The checkbox calls `setAutoReject()`, read by the content script on the next
-page load; if saving fails, the box returns to its last saved value and keeps
-the save error text.
+page load. It uses the same action lock as the buttons. It returns to the saved
+value after failure, shows the saved value after success, and unlocks with the
+buttons in both cases.
 
 ---
 

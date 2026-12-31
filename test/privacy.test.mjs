@@ -675,10 +675,26 @@ globalThis.chrome = {
 function makePopupElement() {
   return {
     textContent: "",
-    innerHTML: "",
+    className: "",
+    children: [],
+    parentNode: null,
     checked: false,
     disabled: false,
     listeners: {},
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    replaceChildren(...children) {
+      for (const child of this.children) child.parentNode = null;
+      this.children = [];
+      for (const child of children) this.appendChild(child);
+    },
+    querySelectorAll() {
+      return [];
+    },
+    setAttribute() {},
     addEventListener(type, fn) {
       this.listeners[type] = fn;
     },
@@ -699,6 +715,7 @@ async function loadPopup(tabsQuery) {
   };
   globalThis.document = {
     getElementById: (id) => elements[id],
+    createElement: () => makePopupElement(),
   };
   const url =
     pathToFileURL(path.join(ROOT, "src/popup.js")).href +
@@ -747,7 +764,7 @@ test("popup keeps controls enabled and lists cookies for an HTTP(S) page", async
   assert.equal(elements["auto-reject"].disabled, false, "control enabled");
   assert.equal(elements["auto-reject"].checked, true, "auto-reject state loaded");
   assert.equal(elements["site-label"].textContent, "www.example.com");
-  assert.match(elements.content.innerHTML, /No cookies found/);
+  assert.match(elements.content.children[0].textContent, /No cookies found/);
 });
 
 // ── Content script VM with throwing sinks ────────────────────────────────────

@@ -14,7 +14,6 @@ await import("../dist/src/background.js");
 const POPUP_URL = new URL("../dist/src/popup.js", import.meta.url).href;
 
 let loadCount = 0;
-let htmlAssignments = [];
 
 function makeNode(tagName) {
   const node = {
@@ -25,14 +24,19 @@ function makeNode(tagName) {
     parentNode: null,
     attributes: new Map(),
     listeners: {},
-    _innerHTML: "",
-    get innerHTML() {
-      return this._innerHTML;
+    _root: false,
+    get isConnected() {
+      let current = this;
+      while (current.parentNode) current = current.parentNode;
+      return current._root === true;
     },
-    set innerHTML(value) {
-      this._innerHTML = String(value);
-      htmlAssignments.push(this._innerHTML);
+    set innerHTML(_value) {
+      throw new Error("popup must not assign innerHTML");
+    },
+    replaceChildren(...children) {
+      for (const child of this.children) child.parentNode = null;
       this.children = [];
+      for (const child of children) this.appendChild(child);
     },
     appendChild(child) {
       child.parentNode = this;
@@ -116,6 +120,24 @@ function sectionFor(elements, label) {
   );
 }
 
+function hintIn(elements) {
+  const hints = byClass(elements.content, "hint");
+  assert.equal(hints.length, 1, "one hint node");
+  assert.equal(elements.content.children.length, 1, "hint is the only node");
+  const hint = hints[0];
+  assert.equal(elements.content.children[0], hint);
+  assert.equal(hint.tagName, "P");
+  assert.equal(hint.className, "hint", "hint class");
+  assert.equal(hint.children.length, 0, "hint has no parsed nodes");
+  return hint.textContent;
+}
+function hintText(elements) {
+  const hints = byClass(elements.content, "hint");
+  assert.equal(hints.length, 1, "one hint node");
+  assert.equal(hints[0].children.length, 0, "hint has no parsed nodes");
+  return hints[0].textContent;
+}
+
 function buttonIn(root, text) {
   return byTag(root, "button").find((node) => node.textContent === text);
 }
@@ -125,14 +147,47 @@ const settle = async () => {
   await new Promise((resolve) => setImmediate(resolve));
   for (let i = 0; i < 8; i++) await Promise.resolve();
 };
+const deferred = () => {
+  let resolve;
+  let reject;
+  const promise = new Promise((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+};
+const within = async (promise, label, milliseconds = 1500) => {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label}: timed out`)),
+          milliseconds
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
-async function click(node) {
+async function click(node, detail = 1) {
   assert.ok(node, "button exists");
   const listener = node.listeners.click;
   assert.equal(typeof listener, "function", `has click listener: ${node.textContent}`);
-  const result = listener({ preventDefault() {}, stopPropagation() {} });
+  const result = listener({ detail, preventDefault() {}, stopPropagation() {} });
   await Promise.resolve(result);
   await settle();
+}
+async function startClick(node, detail = 1) {
+  assert.ok(node, "button exists");
+  const listener = node.listeners.click;
+  assert.equal(typeof listener, "function", `has click listener: ${node.textContent}`);
+  const result = listener({ detail, preventDefault() {}, stopPropagation() {} });
+  await settle();
+  return Promise.resolve(result);
 }
 
 async function loadPopup({
@@ -145,7 +200,6 @@ async function loadPopup({
   tabId = 1,
 } = {}) {
   reset();
-  htmlAssignments = [];
   mock.cookies = cookies;
   const active = { id: tabId, url: tab };
   if (!omitIncognito) active.incognito = incognito;
@@ -173,6 +227,10 @@ async function loadPopup({
       disabled: true,
     }),
   };
+  elements.header._root = true;
+  elements.content._root = true;
+  elements.status._root = true;
+  elements["auto-reject"]._root = true;
   globalThis.document = {
     getElementById: (id) => elements[id] ?? null,
     createElement: (tag) => makeNode(tag),
@@ -212,12 +270,12 @@ test("Refuse without an acknowledgement shows the right warning and writes and s
     [
       "madeUpName",
       "Unidentified",
-      "We don’t know what these cookies do. Deleting them could log you out of this site.",
+      "If you refuse, we may delete cookies we don’t know, now and later. That could log you out of this site.",
     ],
     [
       "guest_id",
       "Social",
-      "Some of these are only a guess from the cookie’s name. Deleting a wrong guess could break part of this site.",
+      "If you refuse, we may delete cookies we only guess about from their name, now and later. A wrong guess could break part of this site.",
     ],
   ]) {
     const elements = await loadPopup({
@@ -267,6 +325,39 @@ test("Cancel writes and sends nothing", async () => {
   assert.equal(mock.sentMessages.length, beforeSent);
   assert.deepEqual(mock.store, {});
   assert.equal(mock.cookies.length, 1);
+});
+
+test("step 5a fix 3 Cancel does nothing while an action runs", async () => {
+  const elements = await loadPopup({
+    cookies: [baseCookie("madeUpName", ".example.com")],
+  });
+  const section = sectionFor(elements, "Unidentified");
+  await click(buttonIn(section, "Refuse"));
+  const warning = section.querySelector(".warning");
+  const confirm = buttonIn(warning, "Refuse anyway");
+  const cancel = buttonIn(warning, "Cancel");
+  const started = deferred();
+  const release = deferred();
+  mock.sendMessageImpl = async (message) => {
+    if (message.type === "choose" && message.acknowledge === true) {
+      started.resolve();
+      await release.promise;
+      return { ok: true };
+    }
+    return sendToWorker(message);
+  };
+  const running = startClick(confirm);
+  await within(started.promise, "confirmed Refuse action starts");
+  assert.equal(cancel.disabled, true, "Cancel disabled during action");
+  const beforeCancel = mock.sentMessages.length;
+  try {
+    await within(click(cancel), "disabled Cancel returns");
+    assert.equal(section.querySelector(".warning"), warning);
+    assert.equal(mock.sentMessages.length, beforeCancel, "Cancel sends nothing");
+  } finally {
+    release.resolve();
+  }
+  await within(running, "confirmed Refuse action ends");
 });
 
 test("Refuse anyway saves with the acknowledgement and sweeps only that category", async () => {
@@ -374,11 +465,6 @@ test("a cookie name with markup stays text and no value is read", async () => {
   for (const node of names) {
     assert.equal(node.children.length, 0);
   }
-  assert.ok(
-    htmlAssignments.every(
-      (value) => !value.includes("<img") && !value.includes(markupName)
-    )
-  );
   assert.equal(counter.reads, 0);
 
   const analytics = sectionFor(elements, "Analytics");
@@ -512,10 +598,10 @@ test("rejected tab query at start shows a content hint, not the normal-page hint
     },
   });
   assert.match(
-    elements.content.innerHTML,
+    hintIn(elements),
     /Could not check the cookies\. Try again\./
   );
-  assert.doesNotMatch(elements.content.innerHTML, /Open a normal web page/);
+  assert.doesNotMatch(hintIn(elements), /Open a normal web page/);
   assert.equal(elements.status.textContent, "");
 });
 
@@ -530,7 +616,7 @@ test("rejected tab query after Allow keeps the status and shows the error hint",
   await click(buttonIn(section, "Allow"));
   assert.equal(elements.status.textContent, "Allowed.");
   assert.match(
-    elements.content.innerHTML,
+    hintIn(elements),
     /Could not check the cookies\. Try again\./
   );
 });
@@ -552,7 +638,7 @@ test("rejected tab query after a sweep keeps the sweep status", async () => {
   await click(buttonIn(warningEl, "Refuse anyway"));
   assert.equal(elements.status.textContent, "Removed 2 cookie(s).");
   assert.match(
-    elements.content.innerHTML,
+    hintIn(elements),
     /Could not check the cookies\. Try again\./
   );
 });
@@ -580,7 +666,7 @@ test("a partial sweep followed by a failed read keeps the count", async () => {
     "Removed 2 cookie(s). Could not check the rest."
   );
   assert.match(
-    elements.content.innerHTML,
+    hintIn(elements),
     /Could not check the cookies\. Try again\./
   );
 });
@@ -635,6 +721,925 @@ test("a failed auto-reject save restores the box for on and for off", async () =
   }
 });
 
+test("step 5a review D1 repeat mouse detail is ignored across renders", async () => {
+  const elements = await loadPopup({
+    cookies: [
+      baseCookie("_ga", ".example.com"),
+      baseCookie("_fbp", ".example.com"),
+    ],
+    setup: async () => {
+      await storage.setSitePolicy(
+        { storeId: "0", host: "www.example.com" },
+        "analytics",
+        "refuse",
+        { acknowledge: true }
+      );
+      await storage.setSitePolicy(
+        { storeId: "0", host: "www.example.com" },
+        "advertising",
+        "refuse",
+        { acknowledge: true }
+      );
+    },
+  });
+  mock.sendMessageImpl = m => sendToWorker(m);
+  const analytics = sectionFor(elements, "Analytics");
+  await click(buttonIn(analytics, "Refuse"), 1);
+  assert.deepEqual(mock.cookies.map(c => c.name), ["_fbp"]);
+  assert.equal(byClass(sectionFor(elements, "Analytics"), "cookie").length, 0);
+  const advertising = sectionFor(elements, "Advertising");
+  const before = mock.sentMessages.length;
+  await click(buttonIn(advertising, "Refuse"), 2);
+  assert.equal(mock.sentMessages.length, before, "repeat detail sends nothing");
+  assert.equal(
+    mock.sentMessages.filter((message) => message.category === "advertising").length,
+    0
+  );
+
+  for (const detail of [0, 1]) {
+    const current = await loadPopup({
+      cookies: [baseCookie("_ga", ".example.com")],
+    });
+    await click(buttonIn(sectionFor(current, "Analytics"), "Allow"), detail);
+    assert.deepEqual(mock.sentMessages.map((message) => message.type), ["choose"]);
+  }
+});
+
+test("step 5a review D2 detached Refuse anyway sends nothing", async () => {
+  const elements = await loadPopup({
+    cookies: [baseCookie("madeUpName", ".example.com")],
+  });
+  const section = sectionFor(elements, "Unidentified");
+  await click(buttonIn(section, "Refuse"));
+  const confirm = buttonIn(section.querySelector(".warning"), "Refuse anyway");
+  await click(buttonIn(section.querySelector(".warning"), "Cancel"));
+  const before = mock.sentMessages.length;
+  await click(confirm);
+  assert.equal(mock.sentMessages.length, before, "detached control is ignored");
+  assert.equal(section.querySelector(".warning"), null);
+});
+
+test("step 5a review D3 box and buttons share one busy state", async () => {
+  let elements = await loadPopup({
+    cookies: [baseCookie("_ga", ".example.com")],
+    setup: () => {
+      mock.store.autoReject = true;
+    },
+  });
+  const box = elements["auto-reject"];
+  const saveStarted = deferred();
+  const releaseSave = deferred();
+  mock.setImpl = async (values) => {
+    saveStarted.resolve();
+    await releaseSave.promise;
+    Object.assign(mock.store, values);
+  };
+  box.checked = false;
+  const saving = box.listeners.change();
+  await within(saveStarted.promise, "box save starts");
+  const allow = buttonIn(sectionFor(elements, "Analytics"), "Allow");
+  const before = mock.sentMessages.length;
+  try {
+    await within(click(allow), "Allow during box save");
+    assert.equal(mock.sentMessages.length, before, "Allow waits for box");
+    assert.equal(box.disabled, true);
+  } finally {
+    releaseSave.resolve();
+  }
+  await within(Promise.resolve(saving), "box save ends");
+  await click(allow);
+  assert.equal(elements.status.textContent, "Allowed.");
+
+  elements = await loadPopup({
+    cookies: [baseCookie("_ga", ".example.com")],
+    setup: () => {
+      mock.store.autoReject = true;
+    },
+  });
+  const chooseStarted = deferred();
+  const releaseChoose = deferred();
+  mock.sendMessageImpl = async (message) => {
+    if (message.type === "choose") {
+      chooseStarted.resolve();
+      await releaseChoose.promise;
+      return { ok: true };
+    }
+    return { removed: 0, kept: 0, failed: 0 };
+  };
+  const secondBox = elements["auto-reject"];
+  const secondAllow = buttonIn(sectionFor(elements, "Analytics"), "Allow");
+  const running = startClick(secondAllow);
+  await within(chooseStarted.promise, "Allow starts");
+  assert.equal(secondBox.disabled, true, "box disabled during Allow");
+  const beforeSets = mock.setCalls.length;
+  secondBox.checked = false;
+  try {
+    await within(secondBox.listeners.change(), "box change during Allow");
+    assert.equal(mock.setCalls.length, beforeSets, "box save is ignored");
+  } finally {
+    releaseChoose.resolve();
+  }
+  await within(running, "Allow ends");
+  assert.equal(secondBox.disabled, false);
+  assert.equal(elements.status.textContent, "Allowed.", "last action owns status");
+});
+
+test("step 5a review D4 save refresh detects every page field change", async () => {
+  const cases = [
+    {
+      label: "tab",
+      tab: { id: 2, url: "http://shop.example.com/page", incognito: false },
+      stores: [{ id: "9", tabIds: [2] }],
+    },
+    {
+      label: "store",
+      tab: { id: 51, url: "http://shop.example.com/page", incognito: false },
+      stores: [{ id: "8", tabIds: [51] }],
+    },
+    {
+      label: "scheme",
+      tab: { id: 51, url: "https://shop.example.com/page", incognito: false },
+      stores: [{ id: "9", tabIds: [51] }],
+    },
+    {
+      label: "host",
+      tab: { id: 51, url: "http://other.example.com/page", incognito: false },
+      stores: [{ id: "9", tabIds: [51] }],
+    },
+  ];
+  for (const { label, tab, stores } of cases) {
+    const elements = await loadPopup(shopOptions());
+    mock.sendMessageImpl = (message) =>
+      message.type === "choose"
+        ? { ok: true }
+        : { removed: 0, kept: 0, failed: 0 };
+    mock.tabsQuery = async () => [tab];
+    mock.getAllCookieStoresImpl = async () => stores;
+    await click(buttonIn(sectionFor(elements, "Advertising"), "Allow"));
+    assert.equal(
+      hintIn(elements),
+      "The page changed. Open The Platter again.",
+      label
+    );
+    assert.equal(elements["site-label"].textContent, "—", label);
+    assert.equal(elements.status.textContent, "Allowed.", label);
+  }
+});
+
+test("step 5a review D5 known box recovers after transient reads", async () => {
+  for (const failure of ["tab", "store", "state"]) {
+    const elements = await loadPopup({
+      cookies: [baseCookie("_ga", ".example.com")],
+      setup: () => {
+        mock.store.autoReject = true;
+      },
+    });
+    const box = elements["auto-reject"];
+    assert.equal(box.checked, true);
+    assert.equal(box.disabled, false);
+    mock.sendMessageImpl = () => ({ ok: true });
+    if (failure === "tab") {
+      mock.tabsQuery = async () => {
+        throw new Error("tab failed");
+      };
+    } else if (failure === "store") {
+      mock.getAllCookieStoresImpl = async () => {
+        throw new Error("store failed");
+      };
+    } else {
+      mock.getImpl = () => {
+        throw new Error("state failed");
+      };
+    }
+    await click(buttonIn(sectionFor(elements, "Analytics"), "Allow"));
+    assert.equal(box.checked, true, failure);
+    assert.equal(box.disabled, false, failure);
+  }
+
+  for (const failure of ["tab", "store", "state"]) {
+    const setup = () => {
+      if (failure === "tab") {
+        mock.tabsQuery = async () => {
+          throw new Error("tab failed");
+        };
+      } else if (failure === "store") {
+        mock.getAllCookieStoresImpl = async () => {
+          throw new Error("store failed");
+        };
+      } else {
+        mock.getImpl = () => {
+          throw new Error("state failed");
+        };
+      }
+    };
+    const elements = await loadPopup({ setup });
+    assert.equal(elements["auto-reject"].disabled, true, failure);
+  }
+});
+
+test("step 5a review D6 warnings use the exact text with and without cookies", async () => {
+  const filled = [
+    ["Functional", "intercom-id", "If you refuse, we may delete cookies we only guess about from their name, now and later. A wrong guess could break part of this site."],
+    ["Analytics", "_ga", "If you refuse, we may delete cookies we only guess about from their name, now and later. A wrong guess could break part of this site."],
+    ["Advertising", "_fbp", "If you refuse, we may delete cookies we only guess about from their name, now and later. A wrong guess could break part of this site."],
+    ["Social", "VISITOR_INFO1_LIVE", "If you refuse, we may delete cookies we only guess about from their name, now and later. A wrong guess could break part of this site."],
+    ["Unidentified", "madeUpName", "If you refuse, we may delete cookies we don’t know, now and later. That could log you out of this site."],
+  ];
+  for (const [label, name, text] of filled) {
+    const elements = await loadPopup({
+      cookies: [baseCookie(name, ".example.com")],
+    });
+    const section = sectionFor(elements, label);
+    await click(buttonIn(section, "Refuse"));
+    assert.equal(
+      byClass(section.querySelector(".warning"), "warning-text")[0].textContent,
+      text,
+      `${label}: filled`
+    );
+  }
+
+  const elements = await loadPopup();
+  for (const label of ["Functional", "Analytics", "Advertising", "Social", "Unidentified"]) {
+    const section = sectionFor(elements, label);
+    await click(buttonIn(section, "Refuse"));
+    const expected =
+      label === "Unidentified"
+        ? "If you refuse, we may delete cookies we don’t know, now and later. That could log you out of this site."
+        : "If you refuse, we may delete cookies we only guess about from their name, now and later. A wrong guess could break part of this site.";
+    assert.equal(
+      byClass(section.querySelector(".warning"), "warning-text")[0].textContent,
+      expected,
+      `${label}: empty`
+    );
+  }
+});
+
+test("step 5a review D7 hint is the sole direct p.hint", async () => {
+  for (const text of [
+    "Could not check the cookies. Try again.",
+    "Open a normal web page to inspect its cookies.",
+  ]) {
+    const elements = await loadPopup(
+      text.startsWith("Could")
+        ? {
+            setup: () => {
+              mock.tabsQuery = async () => {
+                throw new Error("tab failed");
+              };
+            },
+          }
+        : { tab: "chrome://extensions/" }
+    );
+    assert.equal(elements.content.children.length, 1);
+    const hint = elements.content.children[0];
+    assert.equal(hint.tagName, "P");
+    assert.equal(hint.className, "hint");
+    assert.equal(hint.textContent, text);
+    assert.equal(hint.children.length, 0);
+  }
+});
+
+test("step 5a review D8 three quick clicks hold one save and one sweep", async () => {
+  const elements = await loadPopup({
+    cookies: [baseCookie("_ga", ".example.com")],
+    setup: async () => {
+      await storage.setSitePolicy(
+        { storeId: "0", host: "www.example.com" },
+        "analytics",
+        "refuse",
+        { acknowledge: true }
+      );
+    },
+  });
+  const started = deferred();
+  const release = deferred();
+  mock.sendMessageImpl = async (message) => {
+    if (message.type === "choose") return { ok: true };
+    started.resolve();
+    await release.promise;
+    return { removed: 1, kept: 0, failed: 0 };
+  };
+  const refuse = buttonIn(sectionFor(elements, "Analytics"), "Refuse");
+  const running = startClick(refuse, 1);
+  await within(started.promise, "sweep starts");
+  const buttons = byTag(elements.content, "button");
+  assert.ok(buttons.every((button) => button.disabled));
+  try {
+    await within(click(refuse, 1), "second click");
+    await within(click(refuse, 1), "third click");
+    assert.deepEqual(
+      mock.sentMessages.map((message) => message.type),
+      ["choose", "sweep"]
+    );
+  } finally {
+    release.resolve();
+  }
+  await within(running, "sweep ends");
+  assert.equal(elements.status.textContent, "Removed 1 cookie(s).");
+  assert.ok(byTag(elements.content, "button").every((button) => !button.disabled));
+});
+
+test("step 5a review D9 actions can retry after save and sweep failures", async () => {
+  let elements = await loadPopup({
+    cookies: [baseCookie("_ga", ".example.com")],
+  });
+  const allow = buttonIn(sectionFor(elements, "Analytics"), "Allow");
+  mock.sendMessageImpl = () => ({ ok: false });
+  await click(allow);
+  assert.equal(elements.status.textContent, "Could not save your choice. Try again.");
+  const retryStarted = deferred();
+  const releaseRetry = deferred();
+  mock.sendMessageImpl = async () => {
+    retryStarted.resolve();
+    await releaseRetry.promise;
+    return { ok: true };
+  };
+  const retrying = startClick(allow);
+  await within(retryStarted.promise, "Allow retry starts");
+  try {
+    assert.equal(elements.status.textContent, "", "old save status cleared");
+  } finally {
+    releaseRetry.resolve();
+  }
+  await within(retrying, "Allow retry ends");
+
+  elements = await loadPopup({
+    cookies: [baseCookie("_ga", ".example.com")],
+    setup: async () => {
+      await storage.setSitePolicy(
+        { storeId: "0", host: "www.example.com" },
+        "analytics",
+        "refuse",
+        { acknowledge: true }
+      );
+    },
+  });
+  let section = sectionFor(elements, "Analytics");
+  let refuse = buttonIn(section, "Refuse");
+  let sweeps = 0;
+  mock.sendMessageImpl = (message) => {
+    if (message.type === "choose") return { ok: true };
+    sweeps++;
+    return sweeps === 1
+      ? { removed: 0, kept: 0, failed: 0, error: true }
+      : { removed: 0, kept: 0, failed: 0 };
+  };
+  await click(refuse);
+  section = sectionFor(elements, "Analytics");
+  refuse = buttonIn(section, "Refuse");
+  await click(refuse);
+  assert.equal(sweeps, 2);
+  assert.equal(elements.status.textContent, "Nothing to remove now.");
+
+  elements = await loadPopup({
+    cookies: [baseCookie("madeUpName", ".example.com")],
+  });
+  section = sectionFor(elements, "Unidentified");
+  await click(buttonIn(section, "Refuse"));
+  const confirm = buttonIn(section.querySelector(".warning"), "Refuse anyway");
+  let confirmations = 0;
+  mock.sendMessageImpl = (message) => {
+    if (message.type === "choose" && message.acknowledge === true) {
+      confirmations++;
+      return confirmations === 1 ? { ok: false } : { ok: true };
+    }
+    return { removed: 0, kept: 0, failed: 0 };
+  };
+  await click(confirm);
+  assert.equal(confirm.disabled, false, "Refuse anyway unlocks after failure");
+  await click(confirm);
+  assert.equal(confirmations, 2);
+});
+
+test("step 5a review D10 empty categories wait for confirmation and use every store key", async () => {
+  for (const mixed of [false, true]) {
+    const choices = {
+      "www.example.com": { analytics: "refuse" },
+      ".www.example.com": { analytics: mixed ? "allow" : "refuse" },
+      ".example.com": { analytics: "refuse" },
+    };
+    const elements = await loadPopup({
+      stores: [{ id: "8", tabIds: [1] }],
+      setup: () => {
+        mock.store.siteChoices = { "8": choices };
+      },
+    });
+    const section = sectionFor(elements, "Analytics");
+    assert.equal(byClass(section, "mixed").length, mixed ? 1 : 0);
+    assert.equal(
+      buttonIn(section, "Refuse").className.includes("on"),
+      mixed ? false : true
+    );
+    const beforeSets = mock.setCalls.length;
+    const beforeSent = mock.sentMessages.length;
+    await click(buttonIn(section, "Refuse"));
+    assert.equal(mock.setCalls.length, beforeSets);
+    assert.equal(
+      mock.sentMessages.filter((message) => message.type === "sweep").length,
+      0
+    );
+    assert.equal(mock.sentMessages.length, beforeSent + 1);
+    assert.equal(mock.sentMessages.at(-1).storeId, "8");
+  }
+});
+
+test("step 5a review D11 worker extras stay out and kept is safe", async () => {
+  const extra = "<b>invented-extra-text</b>";
+  const elements = await loadPopup({
+    cookies: [baseCookie("_ga", ".example.com")],
+  });
+  mock.sendMessageImpl = (message) =>
+    message.type === "choose"
+      ? { ok: true, extra }
+      : { removed: 0, kept: 0, failed: 0, extra };
+  await click(buttonIn(sectionFor(elements, "Analytics"), "Allow"));
+  for (const root of [elements.content, elements.status, elements.header]) {
+    assert.equal(
+      [root.textContent, ...walk(root).map((node) => node.textContent)]
+        .join(" ")
+        .includes(extra),
+      false
+    );
+  }
+
+  const unclear = await loadPopup({
+    cookies: [baseCookie("_ga", ".example.com")],
+    setup: () => {
+      mock.sendMessageImpl = () => ({ ok: false, extra });
+    },
+  });
+  await click(buttonIn(sectionFor(unclear, "Analytics"), "Allow"));
+  assert.equal(
+    unclear.status.textContent,
+    "Could not save your choice. Try again."
+  );
+  assert.equal(unclear.status.textContent.includes(extra), false);
+
+  for (const kept of [-1, NaN, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(
+      await sweepStatus({ removed: 0, kept, failed: 0 }),
+      "Could not check the cookies. Try again.",
+      String(kept)
+    );
+  }
+});
+
+test("step 5a review D12 category counts are real and buttons are explicit", async () => {
+  const elements = await loadPopup({
+    cookies: [
+      baseCookie("_ga", ".example.com"),
+      baseCookie("_gid", ".example.com"),
+    ],
+  });
+  assert.equal(
+    byClass(sectionFor(elements, "Analytics"), "count")[0].textContent,
+    " (2)"
+  );
+  for (const button of byTag(elements.content, "button")) {
+    assert.equal(button.getAttribute("type"), "button", button.textContent);
+  }
+});
+
+test("step 5a part 1 auto-reject stays blocked until its save settles", async () => {
+  for (const [saved, attempted, succeeds] of [
+    [true, false, true],
+    [false, true, true],
+    [true, false, false],
+    [false, true, false],
+  ]) {
+    const elements = await loadPopup({
+      setup: () => {
+        mock.store.autoReject = saved;
+      },
+    });
+    const box = elements["auto-reject"];
+    const started = deferred();
+    const release = deferred();
+    mock.setImpl = async () => {
+      started.resolve();
+      await release.promise;
+      if (!succeeds) throw new Error("write failed");
+      mock.store.autoReject = attempted;
+    };
+    box.checked = attempted;
+    const saving = box.listeners.change();
+    await within(started.promise, `${saved} -> ${attempted}: save starts`);
+    assert.equal(box.disabled, true, `${saved} -> ${attempted}: blocked`);
+
+    box.checked = saved;
+    const ignored = box.listeners.change();
+    await within(Promise.resolve(ignored), "blocked second change");
+    assert.equal(mock.setCalls.length, 1, "second change does nothing");
+
+    try {
+      release.resolve();
+    } finally {
+      await within(Promise.resolve(saving), "save settles");
+    }
+    assert.equal(box.disabled, false, `${saved} -> ${attempted}: enabled`);
+    assert.equal(
+      box.checked,
+      succeeds ? attempted : saved,
+      `${saved} -> ${attempted}: displayed value`
+    );
+    assert.equal(
+      elements.status.textContent,
+      succeeds
+        ? attempted
+          ? "Auto-reject on (reload pages)."
+          : "Auto-reject off."
+        : "Could not save your choice. Try again."
+    );
+  }
+});
+
+test("step 5a part 2 Allow, Refuse and Refuse anyway run alone", async () => {
+  for (const action of ["Allow", "Refuse", "Refuse anyway"]) {
+    const elements = await loadPopup({
+      cookies: [
+        baseCookie(action === "Allow" ? "_ga" : "madeUpName", ".example.com"),
+      ],
+      setup: () => {
+        mock.sendMessageImpl = (msg) =>
+          msg.type === "choose"
+            ? sendToWorker(msg)
+            : { removed: 0, kept: 0, failed: 0 };
+      },
+    });
+    let section =
+      sectionFor(elements, action === "Allow" ? "Analytics" : "Unidentified");
+    let button = buttonIn(section, action === "Allow" ? "Allow" : "Refuse");
+    if (action === "Refuse anyway") {
+      await click(button);
+      button = buttonIn(section.querySelector(".warning"), "Refuse anyway");
+    }
+    const beforeMessages = mock.sentMessages.length;
+
+    const started = deferred();
+    const release = deferred();
+    const original = mock.sendMessageImpl;
+    mock.sendMessageImpl = async (msg) => {
+      started.resolve();
+      await release.promise;
+      return original(msg);
+    };
+    elements.status.textContent = "old status";
+    const running = startClick(button);
+    await within(started.promise, `${action}: starts`);
+    assert.equal(elements.status.textContent, "", `${action}: old status cleared`);
+    const buttons = byTag(elements.content, "button");
+    assert.ok(buttons.length > 1, `${action}: buttons found`);
+    assert.ok(buttons.every((item) => item.disabled), `${action}: all disabled`);
+    const second = startClick(button);
+    await within(second, `${action}: duplicate returns`);
+    assert.equal(
+      mock.sentMessages.length,
+      beforeMessages + 1,
+      `${action}: one action only`
+    );
+    try {
+      release.resolve();
+    } finally {
+      await within(running, `${action}: finishes`);
+    }
+    const after = byTag(elements.content, "button");
+    assert.ok(after.every((item) => !item.disabled), `${action}: enabled again`);
+  }
+});
+
+test("step 5a part 2 buttons recover after save and message errors", async () => {
+  for (const failure of ["save", "message"]) {
+    const elements = await loadPopup({
+      cookies: [baseCookie("_ga", ".example.com")],
+      setup: () => {
+        mock.sendMessageImpl = () =>
+          failure === "message"
+            ? Promise.reject(new Error("message rejected"))
+            : { ok: true };
+      },
+    });
+    const section = sectionFor(elements, "Analytics");
+    if (failure === "save") {
+      mock.sendMessageImpl = () => ({ ok: false });
+    }
+    await click(buttonIn(section, "Allow"));
+    assert.ok(
+      byTag(elements.content, "button").every((button) => !button.disabled),
+      failure
+    );
+  }
+});
+
+test("step 5a part 2 status persists and the next action clears it", async () => {
+  const elements = await loadPopup({
+    cookies: [baseCookie("_ga", ".example.com")],
+  });
+  const section = sectionFor(elements, "Analytics");
+  await click(buttonIn(section, "Allow"));
+  assert.equal(elements.status.textContent, "Allowed.");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(elements.status.textContent, "Allowed.", "no short timer");
+  const next = sectionFor(elements, "Analytics");
+  const started = deferred();
+  const release = deferred();
+  mock.sendMessageImpl = async () => {
+    started.resolve();
+    await release.promise;
+    return { ok: true };
+  };
+  const running = startClick(buttonIn(next, "Refuse"));
+  await within(started.promise, "next action");
+  try {
+    assert.equal(elements.status.textContent, "", "next action clears status");
+  } finally {
+    release.resolve();
+  }
+  await within(running, "next action settles");
+  assert.ok(
+    byTag(elements.content, "button").every((button) => !button.disabled)
+  );
+});
+
+test("step 5a part 4 scope lines are literal and distinguish same-name cookies", async () => {
+  const counter = { reads: 0 };
+  const key = {
+    topLevelSite: "https://example.com",
+    hasCrossSiteAncestor: false,
+  };
+  const cookies = [
+    countedCookie("_ga", "www.example.com", counter),
+    countedCookie("_ga", ".example.com", counter),
+    countedCookie("_ga", ".example.com", counter),
+  ];
+  Object.assign(cookies[0], { hostOnly: true, path: "/account" });
+  Object.assign(cookies[1], { hostOnly: false });
+  Object.assign(cookies[2], { hostOnly: false, partitionKey: key });
+  const elements = await loadPopup({ cookies });
+  const section = sectionFor(elements, "Analytics");
+  const rows = byClass(section, "cookie");
+  assert.equal(rows.length, 3);
+  assert.deepEqual(
+    rows.map((row) => {
+      assert.equal(row.children[0].className, "name");
+      assert.equal(row.children[1].className, "scope");
+      return row.children[1].textContent;
+    }),
+    [
+      "Only on www.example.com, only under /account",
+      "Shared across example.com",
+      "Shared across example.com · kept separately by the browser",
+    ]
+  );
+  for (const line of byClass(section, "scope")) {
+    assert.equal(line.children.length, 0);
+  }
+  assert.equal(counter.reads, 0);
+});
+
+test("step 5a part 5 empty categories keep safe controls", async () => {
+  let elements = await loadPopup();
+  assert.equal(
+    hintText(elements),
+    "No cookies found for this site. 🎉"
+  );
+  assert.equal(
+    byClass(elements.content, "empty-note")[0].textContent,
+    "No cookies in these categories now. You can still choose:"
+  );
+  const expected = [
+    "Functional",
+    "Analytics",
+    "Advertising",
+    "Social",
+    "Unidentified",
+  ];
+  const empty = byClass(elements.content, "category");
+  assert.equal(empty.length, expected.length);
+  for (const label of expected) {
+    const section = sectionFor(elements, label);
+    assert.ok(section, label);
+    assert.equal(byClass(section, "count")[0].textContent, " (0)");
+    assert.equal(byClass(section, "category-blurb").length, 0);
+    assert.equal(byClass(section, "kept-note").length, 0);
+    assert.equal(byClass(section, "cookie").length, 0);
+    assert.deepEqual(
+      byTag(section, "button").map((button) => button.textContent),
+      ["Allow", "Refuse"]
+    );
+  }
+  assert.equal(sectionFor(elements, "Necessary"), undefined);
+
+  elements = await loadPopup({
+    cookies: [baseCookie("_ga", ".example.com")],
+  });
+  assert.equal(
+    byClass(elements.content, "empty-note").length,
+    1,
+    "note after the filled category"
+  );
+  assert.deepEqual(
+    byClass(sectionFor(elements, "Functional"), "cookie"),
+    []
+  );
+
+  elements = await loadPopup({
+    setup: () => {
+      mock.store.siteChoices = {
+        "0": {
+          "www.example.com": { analytics: "allow" },
+          ".example.com": { analytics: "refuse" },
+        },
+      };
+    },
+  });
+  const mixed = sectionFor(elements, "Analytics");
+  assert.equal(byClass(mixed, "mixed")[0].textContent, "Mixed");
+  assert.equal(buttonIn(mixed, "Allow").className.includes("on"), false);
+  assert.equal(buttonIn(mixed, "Refuse").className.includes("on"), false);
+
+  for (const choice of ["Allow", "Refuse"]) {
+    elements = await loadPopup();
+    const category = sectionFor(elements, "Advertising");
+    await click(buttonIn(category, choice));
+    assert.equal(mock.sentMessages.length >= 1, true, choice);
+    assert.equal(mock.sentMessages[0].category, "advertising");
+    assert.equal(
+      mock.sentMessages[0].decision,
+      choice.toLowerCase()
+    );
+    if (choice === "Refuse") {
+      assert.ok(category.querySelector(".warning"));
+    }
+  }
+});
+
+test("step 5a part 5 hint pages have no empty-category controls", async () => {
+  const elements = await loadPopup({ tab: "chrome://extensions/" });
+  assert.equal(
+    hintIn(elements),
+    "Open a normal web page to inspect its cookies."
+  );
+  assert.equal(byClass(elements.content, "empty-note").length, 0);
+  assert.equal(byClass(elements.content, "category").length, 0);
+});
+
+test("step 5a part 7 Refuse again after acknowledgement warns only once", async () => {
+  const elements = await loadPopup({
+    cookies: [baseCookie("madeUpName", ".example.com")],
+    setup: () => {
+      mock.sendMessageImpl = (msg) => sendToWorker(msg);
+    },
+  });
+  let section = sectionFor(elements, "Unidentified");
+  await click(buttonIn(section, "Refuse"));
+  await click(buttonIn(section.querySelector(".warning"), "Refuse anyway"));
+  section = sectionFor(elements, "Unidentified");
+  await click(buttonIn(section, "Refuse"));
+  assert.equal(section.querySelector(".warning"), null);
+  assert.equal(
+    mock.sentMessages.filter(
+      (message) =>
+        message.type === "choose" &&
+        message.category === "unknown" &&
+        message.decision === "refuse"
+    ).length,
+    3
+  );
+  assert.equal(
+    mock.sentMessages.filter((message) => message.type === "sweep").length,
+    2
+  );
+});
+
+test("step 5a part 7 cookie and page text stays literal", async () => {
+  const names = [
+    "<img src=x onerror=alert(1)>",
+    "\"quoted\" &amp",
+    "x".repeat(400),
+    "__proto__",
+    "constructor",
+  ];
+  const elements = await loadPopup({
+    cookies: names.map((name) => baseCookie(name, ".example.com")),
+  });
+  const shown = byClass(elements.content, "name");
+  assert.deepEqual(shown.map((node) => node.textContent).sort(), names.sort());
+  assert.ok(shown.every((node) => node.children.length === 0));
+
+  mock.sendMessageImpl = () => ({
+    ok: true,
+    needsWarning: true,
+    error: "page-changed",
+    extra: "<script>invented()</script>",
+  });
+  const section = sectionFor(elements, "Unidentified");
+  await click(buttonIn(section, "Allow"));
+  assert.equal(hintIn(elements), "The page changed. Open The Platter again.");
+  assert.equal(
+    walk(elements.content).some(
+      (node) => node.textContent.includes("<script>invented()</script>")
+    ),
+    false
+  );
+});
+
+test("step 5a part 7 popup excludes uncovered own keys and other stores", async () => {
+  const key = {
+    topLevelSite: "https://www.example.com",
+    hasCrossSiteAncestor: false,
+  };
+  const kept = baseCookie("_ga", ".example.com", { partitionKey: key });
+  const uncovered = baseCookie("_gid", "other.test", {
+    hostOnly: true,
+    partitionKey: key,
+  });
+  const wrongStore = baseCookie("_gat", ".example.com", { storeId: "1" });
+  const elements = await loadPopup({
+    cookies: [kept, uncovered, wrongStore],
+    setup: () => {
+      mock.getAllImpl = () => mock.cookies.slice();
+    },
+  });
+  assert.deepEqual(
+    byClass(elements.content, "name").map((node) => node.textContent),
+    ["_ga"]
+  );
+  assert.deepEqual(mock.cookieGetAllCalls, [
+    { storeId: "0", partitionKey: {} },
+  ]);
+});
+
+test("step 5a part 7 tabs without addresses keep the normal-page text", async () => {
+  for (const tab of ["", null]) {
+    const elements = await loadPopup({ tab });
+    assert.equal(
+      hintIn(elements),
+      "Open a normal web page to inspect its cookies."
+    );
+    assert.equal(elements["auto-reject"].disabled, true);
+    assert.equal(mock.cookieGetAllCalls.length, 0);
+  }
+});
+
+test("step 5a part 7 odd save answers use the approved text", async () => {
+  const checkText =
+    "Could not check if your choice was saved. Open The Platter again.";
+  const saveText = "Could not save your choice. Try again.";
+  for (const [reply, expected] of [
+    [{ ok: true, error: null }, checkText],
+    [{ ok: true, needsWarning: false }, checkText],
+    [{ ok: false, needsWarning: true, error: "denied" }, checkText],
+    [{ ok: false, needsWarning: false }, checkText],
+    [{ ok: false }, saveText],
+  ]) {
+    const elements = await loadPopup({
+      cookies: [baseCookie("_ga", ".example.com")],
+      setup: () => {
+        mock.sendMessageImpl = () => reply;
+      },
+    });
+    await click(buttonIn(sectionFor(elements, "Analytics"), "Allow"));
+    assert.equal(elements.status.textContent, expected, JSON.stringify(reply));
+  }
+});
+
+test("step 5a part 7 sweep counts require safe own fields", async () => {
+  const maximum = Number.MAX_SAFE_INTEGER;
+  assert.equal(
+    await sweepStatus({ removed: maximum, kept: 0, failed: 0 }),
+    `Removed ${maximum} cookie(s).`
+  );
+  assert.equal(
+    await sweepStatus({ removed: maximum + 1, kept: 0, failed: 0 }),
+    "Could not check the cookies. Try again."
+  );
+  assert.equal(
+    await sweepStatus(
+      Object.assign(Object.create({ removed: 1 }), { kept: 0, failed: 0 })
+    ),
+    "Could not check the cookies. Try again."
+  );
+  assert.equal(
+    await sweepStatus({ removed: 0, failed: 0 }),
+    "Could not check the cookies. Try again."
+  );
+  for (const pageChanged of [false, 1, "true"]) {
+    assert.equal(
+      await sweepStatus({
+        removed: 1,
+        kept: 0,
+        failed: 0,
+        pageChanged,
+      }),
+      "Removed 1 cookie(s)."
+    );
+  }
+  assert.equal(
+    await sweepStatus({ removed: 2, kept: 1, failed: 3 }),
+    "Removed 2 cookie(s). Could not remove 3 cookie(s)."
+  );
+});
+
 // ── Step 4a1: per-key display, Mixed, stores and private windows ─────────────
 test("step 4a1 Refuse on www and Allow on shop shows Mixed for one cookie of each", async () => {
   const elements = await loadPopup({
@@ -680,7 +1685,7 @@ test("step 4a1 private tabs and missing incognito show the private message and r
       JSON.stringify(options)
     );
     assert.match(
-      elements.content.innerHTML,
+      hintIn(elements),
       /The Platter does not work in private windows yet\./
     );
     assert.equal(mock.cookies.length, 1);
@@ -703,7 +1708,7 @@ test("step 4a1 no store or two stores show the check error", async () => {
       stores,
     });
     assert.match(
-      elements.content.innerHTML,
+      hintIn(elements),
       /Could not check the cookies\. Try again\./
     );
     assert.equal(elements["auto-reject"].disabled, true);
@@ -782,33 +1787,31 @@ test("step 4a1 round 1 group A popup on a final-dot host lists a shared final-do
 
 // ── Step 4a1 · Fix round 1: groups I to K ───────────────────────────────────
 test("step 4a1 round 1 group I popup stops before any read for bad tabs and stores", async () => {
-  const privateHtml =
-    '<p class="hint">The Platter does not work in private windows yet.</p>';
-  const errorHtml =
-    '<p class="hint">Could not check the cookies. Try again.</p>';
+  const privateText = "The Platter does not work in private windows yet.";
+  const errorText = "Could not check the cookies. Try again.";
   const cases = [
     {
       label: "incognito true",
       options: { incognito: true },
-      html: privateHtml,
+      text: privateText,
       storeCalls: 0,
     },
     {
       label: "missing incognito",
       options: { omitIncognito: true },
-      html: privateHtml,
+      text: privateText,
       storeCalls: 0,
     },
     {
       label: "incognito null",
       options: { incognito: null },
-      html: privateHtml,
+      text: privateText,
       storeCalls: 0,
     },
     {
       label: "incognito 0",
       options: { incognito: 0 },
-      html: privateHtml,
+      text: privateText,
       storeCalls: 0,
     },
     {
@@ -818,13 +1821,13 @@ test("step 4a1 round 1 group I popup stops before any read for bad tabs and stor
           mock.tabsQuery = async () => [];
         },
       },
-      html: errorHtml,
+      text: errorText,
       storeCalls: 0,
     },
     {
       label: "no store",
       options: { stores: [] },
-      html: errorHtml,
+      text: errorText,
       storeCalls: 1,
     },
     {
@@ -835,19 +1838,19 @@ test("step 4a1 round 1 group I popup stops before any read for bad tabs and stor
           { id: "1", tabIds: [1] },
         ],
       },
-      html: errorHtml,
+      text: errorText,
       storeCalls: 1,
     },
     {
       label: "store without an id",
       options: { stores: [{ id: "", tabIds: [1] }] },
-      html: errorHtml,
+      text: errorText,
       storeCalls: 1,
     },
     {
       label: "store with a numeric id",
       options: { stores: [{ id: 8, tabIds: [1] }] },
-      html: errorHtml,
+      text: errorText,
       storeCalls: 1,
     },
     {
@@ -859,16 +1862,16 @@ test("step 4a1 round 1 group I popup stops before any read for bad tabs and stor
           };
         },
       },
-      html: errorHtml,
+      text: errorText,
       storeCalls: 1,
     },
   ];
-  for (const { label, options, html, storeCalls } of cases) {
+  for (const { label, options, text, storeCalls } of cases) {
     const elements = await loadPopup({
       cookies: [baseCookie("_ga", ".example.com")],
       ...options,
     });
-    assert.equal(elements.content.innerHTML, html, `${label}: exact hint`);
+    assert.equal(hintIn(elements), text, `${label}: exact hint`);
     assert.equal(elements["site-label"].textContent, "—", `${label}: label`);
     assert.equal(elements["auto-reject"].disabled, true, `${label}: box disabled`);
     assert.equal(elements["auto-reject"].checked, false, `${label}: box untouched`);
@@ -1234,8 +2237,8 @@ test("step 4a2 page changed while the warning is open shows the page-changed hin
   });
   await click(buttonIn(warningEl, "Refuse anyway"));
   assert.equal(
-    elements.content.innerHTML,
-    '<p class="hint">The page changed. Open The Platter again.</p>'
+    hintIn(elements),
+    "The page changed. Open The Platter again."
   );
   assert.equal(elements["site-label"].textContent, "—");
   assert.equal(byClass(elements.header, "site-note").length, 0);
@@ -1278,8 +2281,8 @@ test("step 4a2 page changed between save and sweep shows the sweep page-changed 
   const beforeCookieReads = mock.cookieGetAllCalls.length;
   await click(buttonIn(warningEl, "Refuse anyway"));
   assert.equal(
-    elements.content.innerHTML,
-    '<p class="hint">Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open The Platter again.</p>'
+    hintIn(elements),
+    "Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open The Platter again."
   );
   assert.equal(elements["site-label"].textContent, "—");
   assert.equal(byClass(elements.header, "site-note").length, 0);
@@ -1389,8 +2392,7 @@ test("step 4a2 round 1 group A popup rejects mixed or unclear save answers for e
   const checkText =
     "Could not check if your choice was saved. Open The Platter again.";
   const saveText = "Could not save your choice. Try again.";
-  const pageChangedHtml =
-    '<p class="hint">The page changed. Open The Platter again.</p>';
+  const pageChangedText = "The page changed. Open The Platter again.";
   const replies = [
     {
       label: "ok true with error",
@@ -1458,8 +2460,8 @@ test("step 4a2 round 1 group A popup rejects mixed or unclear save answers for e
       }
       if (reply.pageChanged) {
         assert.equal(
-          elements.content.innerHTML,
-          pageChangedHtml,
+          hintIn(elements),
+          pageChangedText,
           `${label}: page changed hint`
         );
         assert.equal(elements["site-label"].textContent, "—", `${label}: label`);
@@ -1601,10 +2603,11 @@ test("step 4a2 round 1 group F popup uses the shown page after the tab changes a
     assert.equal(mock.tabsGetCalls.length, 0, `${action}: popup does not call tabs.get`);
     if (action !== "Refuse") {
       assert.equal(
-        elements["site-label"].textContent,
-        "other.example.com",
-        `${action}: refresh got the new page`
+        hintIn(elements),
+        "The page changed. Open The Platter again.",
+        `${action}: refresh reports the new page`
       );
+      assert.equal(elements["site-label"].textContent, "—", action);
     }
   }
 });
@@ -1625,8 +2628,8 @@ test("step 4a2 round 1 group F page-changed on Allow and the first Refuse stops"
     assert.ok(section, `${action}: section`);
     await click(buttonIn(section, action));
     assert.equal(
-      elements.content.innerHTML,
-      '<p class="hint">The page changed. Open The Platter again.</p>',
+      hintIn(elements),
+      "The page changed. Open The Platter again.",
       `${action}: hint`
     );
     assert.equal(elements["site-label"].textContent, "—", `${action}: label`);
@@ -1659,8 +2662,8 @@ test("step 4a2 round 1 group F a saved Refuse stops when the sweep says the page
   assert.ok(section);
   await click(buttonIn(section, "Refuse"));
   assert.equal(
-    elements.content.innerHTML,
-    '<p class="hint">Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open The Platter again.</p>'
+    hintIn(elements),
+    "Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open The Platter again."
   );
   assert.equal(elements["site-label"].textContent, "—");
   assert.equal(byClass(elements.header, "site-note").length, 0);
@@ -1673,7 +2676,7 @@ test("step 4a2 round 1 group F a saved Refuse stops when the sweep says the page
   assert.equal(mock.cookies.length, 1, "cookie untouched");
 });
 
-test("step 4a2 round 1 group F the page-changed hint stays after the status timer", async () => {
+test("step 4a2 round 1 group F the page-changed hint stays without a status timer", async () => {
   const timers = [];
   const realSetTimeout = globalThis.setTimeout;
   globalThis.setTimeout = (fn, ms) => {
@@ -1698,19 +2701,17 @@ test("step 4a2 round 1 group F the page-changed hint stays after the status time
     let section = sectionFor(elements, "Advertising");
     await click(buttonIn(section, "Allow"));
     assert.equal(elements.status.textContent, "Allowed.");
-    assert.equal(timers.length, 1);
-    assert.equal(timers[0].ms, 2500);
+    assert.equal(timers.length, 0);
     section = sectionFor(elements, "Advertising");
     assert.ok(section);
     await click(buttonIn(section, "Refuse"));
     assert.equal(chooseCount, 2);
-    const hintHtml =
-      '<p class="hint">Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open The Platter again.</p>';
-    assert.equal(elements.content.innerHTML, hintHtml);
-    for (const timer of timers.splice(0)) timer.fn();
+    const hintText =
+      "Your choice is saved. The page changed, so the cookies already there were not cleaned up. Open The Platter again.";
+    assert.equal(hintIn(elements), hintText);
     await settle();
     assert.equal(elements.status.textContent, "");
-    assert.equal(elements.content.innerHTML, hintHtml);
+    assert.equal(hintIn(elements), hintText);
     assert.equal(elements["site-label"].textContent, "—");
   } finally {
     globalThis.setTimeout = realSetTimeout;
@@ -1843,7 +2844,9 @@ test("step 4b popup removes a separate cookie after Refuse anyway", async () => 
   assert.equal(mock.removeAttempts.length, 1);
   assert.deepEqual(mock.removeAttempts[0].partitionKey, ownKey);
   section = sectionFor(elements, "Analytics");
-  assert.equal(section, undefined);
+  assert.ok(section);
+  assert.equal(byClass(section, "count")[0].textContent, " (0)");
+  assert.equal(byClass(section, "cookie").length, 0);
   assert.deepEqual(
     elements.status.textContent,
     "Removed 1 cookie(s)."
@@ -1894,7 +2897,10 @@ test("step 4b2 good sweep counts keep their texts", async () => {
 test("step 4b2 a changed page is reported even without counts", async () => {
   const elements = await popupAfterSweep({ pageChanged: true });
   assert.equal(elements.status.textContent, "");
-  assert.match(elements.content.innerHTML, /The page changed, so the cookies already there were not cleaned up/);
+  assert.match(
+    hintIn(elements),
+    /The page changed, so the cookies already there were not cleaned up/
+  );
 });
 
 test("step 4c H an Unidentified sweep removes only the confirmed unknown", async () => {
@@ -1965,4 +2971,129 @@ test("step 4c L sweep status joins every applicable sentence", async () => {
       String(blocked)
     );
   }
+});
+
+test("step 5a round 2: a known box becomes unavailable on private and non-web pages", async () => {
+  for (const [url, incognito] of [["https://www.example.com/", true], ["chrome://extensions/", false]]) {
+    const e = await loadPopup();
+    assert.equal(e["auto-reject"].disabled, false);
+    mock.tabsQuery = async () => [{ id: 1, incognito, url }];
+    mock.sendMessageImpl = () => ({ ok: true });
+    await click(buttonIn(sectionFor(e,"Analytics"),"Allow"));
+    assert.equal(e["auto-reject"].disabled, true);
+    assert.equal(mock.cookieGetAllCalls.length, 1);
+  }
+});
+
+test("step 5a round 2: failed reread preserves off and shows one exact hint", async () => {
+  for (const failure of ["tabsQuery", "getAllCookieStoresImpl", "getImpl", "getAllImpl"]) {
+    const e = await loadPopup({setup:()=>{ mock.store.autoReject=false; }});
+    mock.sendMessageImpl = () => ({ok:true});
+    mock[failure] = async () => { throw Error("unavailable"); };
+    await click(buttonIn(sectionFor(e,"Analytics"),"Allow"));
+    assert.equal(e["auto-reject"].disabled,false);
+    assert.equal(e["auto-reject"].checked,false);
+    assert.equal(hintIn(e),"Could not check the cookies. Try again.");
+  }
+});
+
+test("step 5a round 2: box save clears old status immediately", async () => {
+  const e=await loadPopup();
+  await click(buttonIn(sectionFor(e,"Functional"),"Allow"));
+  assert.equal(e.status.textContent,"Allowed.");
+  const gate=deferred();
+  mock.setImpl=async obj=>{ await gate.promise; Object.assign(mock.store,obj); };
+  const b=e["auto-reject"];
+  b.checked=false;
+  const saving=b.listeners.change();
+  try {
+    assert.equal(e.status.textContent,"");
+    assert.ok(byTag(e.content,"button").every(n=>n.disabled));
+  } finally {
+    gate.resolve();
+    await within(saving,"save finishes");
+  }
+  assert.equal(e.status.textContent,"Auto-reject off.");
+});
+
+test("step 5a round 2: hold a confirmed sweep through settlement and check final messages", async () => {
+  const e=await loadPopup();
+  const section=sectionFor(e,"Unidentified");
+  await click(buttonIn(section,"Refuse"));
+  const confirm=buttonIn(section,"Refuse anyway");
+  const started=deferred(), gate=deferred();
+  mock.sendMessageImpl=async msg=>{
+    if(msg.type==="choose") return {ok:true};
+    started.resolve();
+    await gate.promise;
+    return {removed:0,kept:0,failed:0};
+  };
+  const running=startClick(confirm);
+  try {
+    await within(started.promise,"sweep begins");
+    assert.equal(e["auto-reject"].disabled,true);
+    assert.ok(byTag(e.content,"button").every(n=>n.disabled));
+    await within(click(confirm),"repeat while held");
+  } finally {
+    gate.resolve();
+    await within(running,"sweep finishes");
+  }
+  assert.deepEqual(mock.sentMessages.map(m=>m.type),["choose","choose","sweep"]);
+  assert.equal(e["auto-reject"].disabled,false);
+  assert.equal(e.status.textContent,"Nothing to remove now.");
+});
+
+test("step 5a round 2: extra worker fields stay out of every surface after page change or sweep", async () => {
+  const extra="<b>invented-extra-text</b>";
+  for (const stop of [true,false]) {
+    const e=await loadPopup();
+    mock.sendMessageImpl=m=>m.type==="choose"
+      ? stop ? {ok:false,error:"page-changed",extra} : {ok:true}
+      : {removed:1,kept:0,failed:0,extra};
+    await click(buttonIn(sectionFor(e,"Advertising"),"Refuse"));
+    for (const root of [e.content,e.status,e.header]) {
+      assert.ok([root,...walk(root)].every(n=>!n.textContent.includes(extra)));
+    }
+    assert.equal(e.status.textContent,stop?"":"Removed 1 cookie(s).");
+    if(stop) assert.equal(hintIn(e),"The page changed. Open The Platter again.");
+  }
+});
+
+test("step 5a round 2: acknowledged Refuse refresh keeps the action page", async () => {
+  const e=await loadPopup();
+  mock.sendMessageImpl=m=>m.type==="choose"?{ok:true}:{removed:1,kept:0,failed:0};
+  mock.tabsQuery=async()=>[{id:1,incognito:false,url:"https://other.test/"}];
+  await click(buttonIn(sectionFor(e,"Analytics"),"Refuse"));
+  assert.deepEqual(mock.sentMessages.map(m=>m.type),["choose","sweep"]);
+  assert.equal(hintIn(e),"The page changed. Open The Platter again.");
+  assert.equal(e.status.textContent,"Removed 1 cookie(s).");
+  assert.equal(e["site-label"].textContent,"—");
+});
+
+test("step 5a round 2: hold initial listing and reject a disabled control while idle", async () => {
+  const gate=deferred();
+  let e;
+  try {
+    e=await loadPopup({setup:()=>{mock.getAllImpl=()=>gate.promise;}});
+    assert.equal(e["auto-reject"].disabled,true);
+  } finally {
+    gate.resolve([]);
+    await settle();
+  }
+  assert.equal(e["auto-reject"].disabled,false);
+  const a=buttonIn(sectionFor(e,"Analytics"),"Allow");
+  a.disabled=true;
+  await click(a);
+  assert.equal(mock.sentMessages.length,0);
+});
+
+test("step 5a round 2: agreeing Allow on empty Analytics in store 8", async () => {
+  const e=await loadPopup({
+    stores:[{id:"8",tabIds:[1]}],
+    setup:()=>{mock.store.siteChoices=siteChoiceStore("www.example.com",{analytics:"allow"},"8");}
+  });
+  const s=sectionFor(e,"Analytics");
+  assert.equal(buttonIn(s,"Allow").className,"on");
+  assert.equal(buttonIn(s,"Refuse").className,"");
+  assert.equal(s.querySelector(".mixed"),null);
 });
