@@ -477,15 +477,34 @@
     return "";
   }
 
-  // A picture inside the button may say something else than its text. A label
-  // kept elsewhere or in a shadow root counts as different: we cannot be sure.
-  function hasOtherImageLabel(el: PageElement, norm: string): boolean {
-    for (const child of safeQueryAll(el, "*")) {
-      if (child.shadowRoot || hasAttr(child, "aria-labelledby")) return true;
+  // Words that the style sheet adds, or a label that is there but not seen.
+  function hasUnseenLabel(el: PageElement): boolean {
+    for (const part of ["::before", "::after"]) {
+      try {
+        if (/\p{L}/u.test(getComputedStyle(el, part).content.replace(/^(?:none|normal)$/, ""))) return true;
+      } catch {
+        // No such part: nothing is added.
+      }
     }
-    for (const image of safeQueryAll(el, "img, svg, picture, object, canvas, [role='img']")) {
-      const labels = [attr(image, "alt"), attr(image, "aria-label"), attr(image, "title")];
-      for (const title of safeQueryAll(image, "title")) labels.push(title.textContent);
+    if (!(el.textContent || "").trim()) return false;
+    const style = computedStyleOf(el);
+    if (!style) return false;
+    return (
+      parseFloat(style.opacity) === 0 ||
+      parseFloat(style.fontSize) === 0 ||
+      /^(?:transparent|rgba\(.*,\s*0\))$/.test(style.color || "")
+    );
+  }
+
+  // A part of the button may say something else than its text. A label kept
+  // elsewhere, in a slot or in a shadow root counts as different: we cannot be sure.
+  function hasOtherLabel(el: PageElement, norm: string): boolean {
+    if (hasUnseenLabel(el)) return true;
+    for (const child of safeQueryAll(el, "*")) {
+      if (child.shadowRoot || tagOf(child) === "slot" || hasAttr(child, "aria-labelledby")) return true;
+      if (hasUnseenLabel(child)) return true;
+      const labels = [attr(child, "alt"), attr(child, "aria-label"), attr(child, "title")];
+      if (tagOf(child) === "title") labels.push(child.textContent);
       for (const label of labels) {
         const text = normalizeText(label);
         if (text && text !== norm) return true;
@@ -499,7 +518,7 @@
     if (hasInvisibleChars(rawVisible)) return null;
     const norm = normalizeText(rawVisible);
     if (!norm) return null;
-    if (hasOtherImageLabel(el, norm)) return null;
+    if (hasOtherLabel(el, norm)) return null;
     if (hasAttr(el, "title")) {
       const rawTitle = attr(el, "title");
       if (hasInvisibleChars(rawTitle)) return null;
@@ -642,9 +661,9 @@
     return blocks;
   }
 
-  // The element that names the panel. Null: it is missing, so we cannot be sure.
-  function referencedName(panel: PageElement): string | null {
-    const ids = (attr(panel, "aria-labelledby") || "").trim().split(/\s+/).filter(Boolean);
+  // What names or describes the panel. Null: it is missing, so we cannot be sure.
+  function referencedText(panel: PageElement, name: string): string | null {
+    const ids = (attr(panel, name) || "").trim().split(/\s+/).filter(Boolean);
     const root = typeof panel.getRootNode === "function" ? panel.getRootNode() as Root : document;
     const parts: string[] = [];
     for (const id of ids) {
@@ -656,22 +675,27 @@
   }
 
   // An ordinary dialog may only mention cookies in passing. Its name, its first
-  // heading and each sentence before "we use cookies" must be about cookies too.
+  // heading, each sentence before "we use cookies" and each question must be
+  // about cookies too.
   function asksAboutCookies(panel: PageElement, blocks: CopyBlock[]): boolean {
     const name = normalizeText(attr(panel, "aria-label"));
     if (name && !COOKIE_TOPIC.test(name)) return false;
-    const reference = referencedName(panel);
-    if (reference === null || (reference && !COOKIE_TOPIC.test(reference))) return false;
+    for (const source of ["aria-labelledby", "aria-describedby"]) {
+      const text = referencedText(panel, source);
+      if (text === null || (text && !COOKIE_TOPIC.test(text))) return false;
+    }
     const heading = blocks.find((block) => isHeading(block.el));
     if (heading && !COOKIE_TOPIC.test(normalizeText(heading.text))) return false;
+    let found = false;
     for (const block of blocks) {
-      for (const sentence of block.text.split(/[.!?\n]+/)) {
+      for (const sentence of block.text.match(/[^.!?\n:;|–—]+[.!?\n:;|–—]*/g) || []) {
         const text = normalizeText(sentence);
-        if (hasPhrase(text, "we use cookies")) return true;
-        if (text && !COOKIE_TOPIC.test(text)) return false;
+        if (!/\p{L}/u.test(text)) continue;
+        if (hasPhrase(text, "we use cookies")) found = true;
+        else if ((!found || text.includes("?")) && !COOKIE_TOPIC.test(text)) return false;
       }
     }
-    return false;
+    return found;
   }
 
   function hasPhrase(text: string, phrase: string): boolean {
@@ -919,12 +943,18 @@
     [
       "\\b(?:updated|changed|revised|amended|changes to|updates? to|new)\\b[^.]{0,60}\\b(?:privacy|terms|polic(?:y|ies))\\b",
       "\\b(?:policy|policies|privacy notice|terms(?: of \\w+)?) (?:has|have|was|were|is|are)(?: been)?(?: recently)? (?:updated|changed|revised|amended|changing)\\b",
+      "\\b(?:updating|changing|revising|amending)\\b[^.]{0,60}\\b(?:privacy|terms|polic(?:y|ies))\\b",
+      "\\b(?:policy|policies|notice|terms(?: of \\w+)?)\\b[^.]{0,30}\\b(?:takes? effect|comes? into (?:effect|force)|effective)\\b",
       "\\b(?:policy|policies|privacy|privacy notice|terms(?: of \\w+)?) (?:updates?|changes?|will (?:be )?(?:chang|updat|revis|amend)\\w*)\\b",
       "(?:atualiz|actualiz|mise? à jour|aktualisiert|geändert)[^.]{0,60}(?:privacidad|política|termos|términos|confidentialité|conditions|datenschutz|nutzungsbedingungen)",
     ].join("|"),
     "i"
   );
   const LONG_TEXT = 2000;
+  const POLICY_HEADING =
+    /\b(?:policy|policies|notice|statement|política|politique|informativa)\b|richtlinie|erklärung/i;
+  const CLOSE_LABEL =
+    /^[x×✕✖]$|\b(?:close|dismiss|understand|understood|continue|settings|preferences|manage|customi[sz]e|fechar|cerrar|entendi|entendido|fermer|compris|schließen|verstanden|einstellungen|chiudi|capito)\b/i;
 
   function shownText(node: DomNode | null | undefined): string {
     if (!node) return "";
@@ -944,10 +974,15 @@
     return computedStyleOf(el)?.position === "sticky";
   }
 
-  // A banner floats above the page or has something to press. Text does neither.
+  // A banner floats above the page or has a button to answer or close it.
+  // Text of the page does neither.
   function looksLikeLayer(el: PageElement): boolean {
-    if (subtreeMatches(el, (node) => isFloating(node) || isPressable(node))) return true;
-    let node = shownParentOf(el);
+    if (subtreeMatches(el, (node) => isFloating(node) || isAnswerButton(node))) return true;
+    return isInLayer(el);
+  }
+
+  function isInLayer(el: PageElement): boolean {
+    let node: DomNode | null = el;
     while (node && node.nodeType !== 9) {
       if (isElement(node) && isFloating(node)) return true;
       node = shownParentOf(node);
@@ -955,11 +990,20 @@
     return false;
   }
 
-  function isPressable(el: PageElement): boolean {
+  function isAnswerButton(el: PageElement): boolean {
     const tag = tagOf(el);
-    if (tag === "button") return true;
-    if ((attr(el, "role") || "").trim().toLowerCase() === "button") return true;
-    return tag === "input" && /^(?:button|submit)$/i.test(attr(el, "type") || "");
+    const isButton =
+      tag === "button" ||
+      (attr(el, "role") || "").trim().toLowerCase() === "button" ||
+      (tag === "input" && /^(?:button|submit)$/i.test(attr(el, "type") || ""));
+    if (!isButton || !isVisibleInTree(el, false)) return false;
+    const label = normalizeText(visibleTextOf(el)) || normalizeText(attr(el, "aria-label") || attr(el, "title"));
+    return VENDOR_REJECT_LABELS.has(label) || ACCEPT_VETO.test(label) || CLOSE_LABEL.test(label);
+  }
+
+  // A page part with its own policy heading is the policy, not a banner.
+  function hasPolicyHeading(el: PageElement): boolean {
+    return subtreeMatches(el, (node) => isHeading(node) && POLICY_HEADING.test(normalizeText(shownText(node))));
   }
 
   // Page text may use a banner's name. Leave it unless it looks like a banner.
@@ -969,7 +1013,7 @@
     if (matchesAny(el, HIDE_SELECTORS)) return false;
     if (text.length > LONG_TEXT) return true;
     if (!text) return false;
-    if (!looksLikeLayer(el)) return true;
+    if (!looksLikeLayer(el) || (!isInLayer(el) && hasPolicyHeading(el))) return true;
     if (COOKIE_WORD.test(text)) return false;
     return !CONSENT_NAME.test(`${attr(el, "id") || ""} ${attr(el, "class") || ""}`);
   }

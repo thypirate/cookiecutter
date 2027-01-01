@@ -191,6 +191,7 @@ test("step 5b five faults sign-in names stay necessary without foreign ownership
     ["SID", "google.pt", "Google"],
     ["SID", "google.co.zz", "Google"],
     ["ESTSAUTH", "login.microsoftonline.com.example.com", "Microsoft"],
+    ["ESTSAUTH", "tenant.blob.core.windows.net", "Microsoft"],
   ];
   for (const [name, host, owner, description] of cases) {
     const info = classify(cookie(name, host));

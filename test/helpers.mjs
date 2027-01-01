@@ -283,6 +283,11 @@ const api = {
     onMessage: { addListener: (fn) => mock.listeners.message.push(fn) },
   },
   tabs: {
+    onUpdated: {
+      addListener(fn) {
+        mock.tabUpdated = fn;
+      },
+    },
     query: (...args) => {
       mock.tabsQueryCalls.push(args);
       if (!mock.tabsQuery) {

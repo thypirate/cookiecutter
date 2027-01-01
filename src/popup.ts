@@ -31,6 +31,8 @@ const $content = document.getElementById("content") as HTMLElement;
 const $site = document.getElementById("site-label") as HTMLElement;
 const $status = document.getElementById("status") as HTMLElement;
 const $autoReject = document.getElementById("auto-reject") as HTMLInputElement;
+const $readPage = document.getElementById("read-page") as HTMLButtonElement;
+const $reading = document.getElementById("reading") as HTMLElement;
 
 const SITE_NOTE_TEXT =
   "Your choice also covers cookies this site shares with related addresses. The last choice wins.";
@@ -38,6 +40,10 @@ const SITE_NOTE_TEXT =
 let savedAutoReject = true;
 let autoRejectKnown = false;
 let actionBusy = false;
+let shownPage: Page | null = null;
+let shownUrl = "";
+// Goes up when the open page loads again or changes its address.
+let pageVersion = 0;
 let siteNote: HTMLElement | null = null;
 
 function updateSiteNote(host: string | null): void {
@@ -141,6 +147,7 @@ function lockControls(locked: boolean): void {
   }
   $autoReject.disabled = locked || !autoRejectKnown;
   $autoReject.indeterminate = !autoRejectKnown;
+  $readPage.disabled = locked || !shownPage;
 }
 
 async function runAction(
@@ -396,6 +403,8 @@ async function sendChoose(
 }
 
 function showHint(text: string): void {
+  shownPage = null;
+  $reading.replaceChildren();
   $content.replaceChildren(makeElement("p", "hint", text));
   $site.textContent = "—";
 }
@@ -614,9 +623,110 @@ async function refresh(shown: PopupPage | null = null): Promise<void> {
     return;
   }
   $site.textContent = host;
+  shownPage = page;
+  shownUrl = String(tab.url);
   const groups = await enrichUnknown(groupByCategory(cookies));
   render(host, storeId, state, groups, refreshed);
 }
+
+const READ_ERROR_TEXT = "Could not read this page. Reload it and try again.";
+const HIDDEN_TEXT =
+  "Some text on this page is hidden, so we did not read it. If parts of the page are closed, open them and try again.";
+const READ_REASONS = {
+  empty: "We found almost no text on this page.",
+  hidden: HIDDEN_TEXT,
+  "too-long": "This page is too long for us to read.",
+};
+const GAPS_TEXT = "“[…]” marks a form field that we did not read. Look at the page for the full sentence.";
+const MAX_HEADINGS = 40;
+
+// The open tab, if it still shows the page that this popup is about.
+async function openTab(): Promise<{ tabId: number; url: string } | null> {
+  let tab: Unchecked<chrome.tabs.Tab> | undefined;
+  try {
+    [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+  } catch {
+    return null;
+  }
+  const page = pageOf(tab);
+  if (!tab || !page || !shownPage || tab.incognito !== false) return null;
+  if (
+    page.tabId !== shownPage.tabId ||
+    page.scheme !== shownPage.scheme ||
+    page.host !== shownPage.host ||
+    tab.url !== shownUrl
+  ) {
+    return null;
+  }
+  return { tabId: page.tabId, url: shownUrl };
+}
+
+function showReading(reading: PageReading & { ok: true }): void {
+  const count = reading.blocks.length;
+  const parts: HTMLElement[] = [
+    makeElement("p", "reading-title", reading.title || "This page has no title."),
+    makeElement(
+      "p",
+      "",
+      `We read ${count} ${count === 1 ? "piece" : "pieces"} of text, without menus, pop-ups, pictures and form fields. Nothing was saved or sent.`
+    ),
+  ];
+  if (reading.gaps) parts.push(makeElement("p", "", GAPS_TEXT));
+  if (reading.hiddenText) parts.push(makeElement("p", "", HIDDEN_TEXT));
+  const headings = reading.blocks.filter((block) => block.kind === "heading");
+  parts.push(
+    makeElement("p", "", headings.length ? "Headings in this text:" : "We found no headings in this text.")
+  );
+  if (headings.length) {
+    const list = makeElement("ul");
+    for (const heading of headings.slice(0, MAX_HEADINGS)) {
+      list.appendChild(makeElement("li", "", heading.text));
+    }
+    parts.push(list);
+    const more = headings.length - MAX_HEADINGS;
+    if (more > 0) parts.push(makeElement("p", "", `And ${more} more.`));
+  }
+  $reading.replaceChildren(...parts);
+}
+
+function sayReading(text: string): void {
+  $reading.replaceChildren(makeElement("p", "", text));
+}
+
+// A result belongs to one page. Take it away when that page goes.
+browser.tabs.onUpdated.addListener((tabId, info) => {
+  if (!shownPage || tabId !== shownPage.tabId) return;
+  if (info.status !== "loading" && info.url === undefined) return;
+  pageVersion++;
+  if ($reading.querySelector("p")) sayReading(PAGE_CHANGED_SAVE_TEXT);
+});
+
+async function readPage(): Promise<void> {
+  const version = pageVersion;
+  $reading.replaceChildren();
+  const target = await openTab();
+  if (!target) {
+    sayReading(PAGE_CHANGED_SAVE_TEXT);
+    return;
+  }
+  let reply: PageReading | null | undefined;
+  try {
+    reply = await browser.tabs.sendMessage(target.tabId, { type: "read-page", url: target.url }, { frameId: 0 });
+  } catch {
+    // No answer: said below.
+  }
+  const after = await openTab();
+  if (!after || version !== pageVersion) {
+    sayReading(PAGE_CHANGED_SAVE_TEXT);
+    return;
+  }
+  if (!reply) sayReading(READ_ERROR_TEXT);
+  else if (!reply.ok) sayReading(READ_REASONS[reply.reason] ?? READ_ERROR_TEXT);
+  else if (reply.url !== target.url) sayReading(PAGE_CHANGED_SAVE_TEXT);
+  else showReading(reply);
+}
+
+onSingleClick($readPage, readPage);
 
 async function start(): Promise<void> {
   actionBusy = true;

@@ -33,12 +33,14 @@ well if you want request blocking:
 
 - **Banner layer** answers the site's consent popup for you (reject) or hides
   the privacy notice.
+- **Reader** lists the headings of the open page, only when you press **Read this
+  page**. It changes nothing and takes no decision.
 - **Cookie layer** deletes a refused cookie only when it is recognised (exact
   or vendor) or when the user confirmed the warning for a name guess or unknown
   cookie. Necessary cookies always stay.
 
-Both are driven by one shared decision model so the popup and the cleanup
-never disagree.
+The popup and the cookie cleanup share one decision model, so they never
+disagree.
 
 ---
 
@@ -57,6 +59,8 @@ Manifest V3. Declares:
 - **Background:** the built ES-module service worker (`src/background.js`),
   emitted from `src/background.ts`.
 - **Action:** the toolbar popup (`src/popup.html`).
+- **Content scripts:** the banner list and banner handler run on every page and
+  frame, while `src/reader.js` is a separate plain script in the top frame only.
 - **CSP:** `content_security_policy.extension_pages` only allows self-hosted
   scripts, styles and images, and blocks connections and form submissions.
 - **`minimum_chrome_version`:** `"130"`, because older versions do not report
@@ -321,13 +325,15 @@ popup using two paths that share one safety check:
    evidence inside the nearest dialog, fixed panel or curated HIDE container.
    Generic dialogs and fixed panels also need a visible Accept all / Accept all
    cookies choice in the same panel. An empty rendered `innerText` stays empty.
-   Labels with conflicting title/ARIA, a conflicting image label, or unresolved
-   label references are skipped, and so is a button with a shadow root or an
-   `aria-labelledby` inside it. Text in footer, aside, contentinfo or
+   Labels with conflicting title/ARIA, or unresolved label references, are
+   skipped. So is a button when a part inside it has another `alt`, `title` or
+   `aria-label`, a slot, a shadow root or an `aria-labelledby`, when the style
+   sheet adds words to it, or when its text is transparent or has no size. Text in footer, aside, contentinfo or
    complementary boilerplate is excluded unless it is the panel itself. A
-   generic panel's name (`aria-label` and `aria-labelledby`), first heading and
-   each sentence before “we use cookies” must be about cookies, privacy or
-   consent. Slotted text counts where it is shown.
+   generic panel's name (`aria-label` and `aria-labelledby`), description
+   (`aria-describedby`), first heading, each sentence before “we use cookies”
+   and every question must be about cookies, privacy or consent. A colon,
+   semicolon, dash, bar or new line also ends a sentence. Slotted text counts where it is shown.
 3. **Safety checks** — both paths collect and deduplicate candidates across
    open roots and click only when exactly one is eligible. Controls must be
    native buttons or `input[type=button]` without a form owner (only a paired
@@ -342,7 +348,9 @@ popup using two paths that share one safety check:
    notices, and content in `main`, `article` or `role=main` across open shadow
    roots and slots unless it floats in a fixed/dialog layer. A long-list match
    with text hides only if it has cookie/consent evidence, at most 2000
-   characters, and floats (fixed, sticky or dialog) or contains a button. An
+   characters, and floats (fixed, sticky or dialog) or contains a visible button
+   that rejects, accepts or closes. In the normal page flow, a heading such as
+   “Cookie Policy” or “Privacy notice” keeps it. An
    empty backdrop hides too. Curated containers are exempt from these three
    checks. It never changes page scroll, so a site that locked scrolling for its
    banner may stay locked after hiding.
@@ -356,6 +364,34 @@ It listens to `storage.onChanged` before the first promise read of `autoReject`
 off stops all clicking, hiding, timers, observers and listeners at once.
 Toggling it on needs a page reload. It clicks at most once per document and
 never hides after a click. Toggle lives in the popup.
+
+### `src/reader.ts` — read a page on request
+The manifest loads this plain content script in the top frame only. It answers
+one exact message from this extension's popup (`read-page`), only for the
+sender's open HTTP(S) address. It also checks that the popup is in a normal
+window and that the request is for the top frame. Private windows get no
+answer.
+
+Nothing is read until the popup asks. The reader walks visible headings,
+paragraphs, list items and table cells in document order, including text in open
+shadow roots, assigned slots and closed `<details>`. The whole body is read, not only its main part, because a policy may have text
+beside it. Headers, footers and sidebars are therefore read too. CSS can show
+parts in another order than the document has them.
+
+The walk skips scripts, navigation, frames, pictures, dialogs and fixed layers.
+Button text is read, because policy pages often use a button to open a section.
+A visible form field, switch or editable part is not read: it leaves `[…]` in
+the text and sets `gaps`, so that “We [switch] sell data” never becomes “We sell
+data”. A heading stays one piece, also with blocks inside it. `aria-hidden` text is included when it is visible.
+Text hidden by `display`, `opacity`, `visibility` or `content-visibility` is
+not returned, but its length is counted, also in shadow roots.
+
+The result is refused rather than cut when the page has fewer than 200
+characters, more than 500,000 characters, more than 200,000 nodes or more than
+400 levels. If hidden text reaches 500 characters, the popup tells the user.
+The answer contains the page address, title (cut with “…” after 300
+characters), language, `hiddenText`, `gaps` and the text blocks. It is
+held only in the popup: it is not saved, logged or sent anywhere.
 
 ### `src/ai.ts` — disabled AI assist stub
 For cookies that land in `unknown`, this is a **stub**: `callModel()` returns
@@ -412,6 +448,19 @@ What you see when you click the toolbar icon.
    name. Hint pages do not get these controls. All UI is built with
    `createElement`, `textContent`, `appendChild` and `replaceChildren`; popup
    text never uses `innerHTML`.
+
+The popup adds a disabled **Read this page** button until it has a normal
+HTTP(S) page. A click sends one `read-page` message to frame 0 and rechecks the
+active tab, address and private-window flag before and after the answer. If
+anything changes, no text is shown. `tabs.onUpdated` takes a shown or expected
+result away when that tab reloads or gets another address; it needs no extra
+permission. A page that replaces its text without a new address is not noticed.
+The result displays the title, the number of text pieces, what was left out and
+up to 40 headings, with a count for any omitted headings. It explains “[…]” when
+the text has gaps.
+Empty, hidden-only and too-long pages receive their own text. All page text is
+inserted with `textContent`; the result is cleared when the popup can no longer
+show the page.
 
 The popup no longer imports `setSitePolicy`. It keeps the page of the list it
 shows (`tabId`, `storeId`, `scheme`, `host`) and sends exactly that with every

@@ -276,7 +276,7 @@ const SIGN_IN_NAMES = [
   },
   {
     company: "Microsoft",
-    home: /(^|\.)(?:microsoftonline\.(?:com|us|cn)|microsoft\.com|live\.com|office\.com|windows\.net)$/,
+    home: /(^|\.)(?:microsoftonline\.(?:com|us|cn)|microsoft\.com|live\.com|office\.com)$/,
     names: [
       "ESTSAUTH", "ESTSAUTHPERSISTENT", "ESTSAUTHLIGHT", "ESTSSC", "SignInStateCookie", "stsservicecookie",
       "buid", "MSPAuth", "MSPProf", "RPSSecAuth", "PPLState",

@@ -12,12 +12,16 @@ It is for people who care about privacy and are tired of cookie banners and popu
 - Rejects cookie banners when it finds a clear reject choice. Otherwise it hides
   the banners it knows after 8 seconds. You can switch this off.
 - Warns you before deleting a cookie it only guesses about or does not know.
+- Reads the text of the open page when you press "Read this page", and lists
+  its headings. Menus, pop-ups, pictures and form fields are left out. The text
+  stays in the popup.
 
 ## What it does not do
 
 - Nothing leaves your device. The extension does not make network calls.
 - When it rejects a banner, the website may save or send that answer itself.
-- It never clicks a button it can read as "Accept".
+- It never clicks a button it can read as "Accept". When a button or banner is
+  unclear, it leaves it alone, so some banners stay open.
 - It does not read or send cookie values.
 - It does not block network requests.
 - Necessary cookies always stay.

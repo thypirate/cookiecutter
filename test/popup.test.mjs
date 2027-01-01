@@ -228,6 +228,10 @@ async function loadPopup({
       indeterminate: false,
     }),
   };
+  elements["read-page"] = Object.assign(makeNode("button"), { disabled: true });
+  elements.reading = makeNode("div");
+  elements["read-page"]._root = true;
+  elements.reading._root = true;
   elements.header._root = true;
   elements.content._root = true;
   elements.status._root = true;
@@ -3154,4 +3158,176 @@ test("show the actual guessed description for analytics too", async()=>{
    const e=await loadPopup({cookies:[baseCookie("cheap_shipping",".example.com")]});
    const row=byClass(sectionFor(e,"Analytics"),"cookie")[0];
    assert.equal(byClass(row,"desc")[0].textContent,"Our guess from the name: Product-analytics platform.");
+});
+
+// ── Step 8a: read this page ─────────────────────────────────────────────────
+const PAGE_URL = "https://www.example.com/page";
+const READING = {
+  ok: true,
+  url: PAGE_URL,
+  title: "Privacy <b>policy</b>",
+  lang: "en",
+  hiddenText: false,
+  gaps: false,
+  blocks: [
+    { kind: "heading", text: "What we <i>collect</i>" },
+    { kind: "paragraph", text: "We collect your email address." },
+  ],
+};
+
+async function loadReader(reply, options = {}) {
+  const sent = [];
+  const elements = await loadPopup({ tab: PAGE_URL, ...options });
+  globalThis.chrome.tabs.sendMessage = async (...args) => {
+    sent.push(args);
+    return typeof reply === "function" ? reply() : reply;
+  };
+  return { elements, sent };
+}
+const readingText = (elements) => walk(elements.reading).map((node) => node.textContent).filter(Boolean);
+
+test("step 8a nothing is read before the click, then one exact message is sent", async () => {
+  const { elements, sent } = await loadReader(READING);
+  assert.equal(elements["read-page"].disabled, false);
+  assert.deepEqual(sent, []);
+  const writes = mock.setCalls.length;
+  await click(elements["read-page"]);
+  assert.deepEqual(sent, [[1, { type: "read-page", url: PAGE_URL }, { frameId: 0 }]]);
+  assert.equal(mock.setCalls.length, writes, "nothing saved");
+  assert.deepEqual(readingText(elements), [
+    "Privacy <b>policy</b>",
+    "We read 2 pieces of text, without menus, pop-ups, pictures and form fields. Nothing was saved or sent.",
+    "Headings in this text:",
+    "What we <i>collect</i>",
+  ]);
+  await click(elements["read-page"], 2);
+  assert.equal(sent.length, 1, "a double click reads once");
+});
+
+test("step 8a each failed answer has its own text", async () => {
+  const error = "Could not read this page. Reload it and try again.";
+  const hidden = "Some text on this page is hidden, so we did not read it. If parts of the page are closed, open them and try again.";
+  for (const [reply, text] of [
+    [undefined, error],
+    [() => { throw new Error("no receiver"); }, error],
+    [{ ok: false, reason: "empty" }, "We found almost no text on this page."],
+    [{ ok: false, reason: "hidden" }, hidden],
+    [{ ok: false, reason: "too-long" }, "This page is too long for us to read."],
+    [{ ...READING, url: PAGE_URL + "2" }, "The page changed. Open The Platter again."],
+  ]) {
+    const { elements } = await loadReader(reply);
+    await click(elements["read-page"]);
+    assert.deepEqual(readingText(elements), [text]);
+    assert.equal(elements["read-page"].disabled, false, "can try again");
+  }
+  const { elements } = await loadReader({ ...READING, hiddenText: true });
+  await click(elements["read-page"]);
+  assert.ok(readingText(elements).includes(hidden));
+});
+
+test("step 8a a page that changes before or during the read shows no result", async () => {
+  const changed = ["The page changed. Open The Platter again."];
+  const tab = { id: 1, url: PAGE_URL, incognito: false };
+  for (const other of [
+    { ...tab, id: 2 },
+    { ...tab, url: "https://other.example/page" },
+    { ...tab, url: "http://www.example.com/page" },
+    { ...tab, url: PAGE_URL + "/other" },
+    { ...tab, incognito: true },
+    { ...tab, incognito: undefined },
+  ]) {
+    const { elements, sent } = await loadReader(READING);
+    mock.tabsQuery = async () => [other];
+    await click(elements["read-page"]);
+    assert.deepEqual(readingText(elements), changed);
+    assert.equal(sent.length, 0, "no message");
+  }
+  for (const after of [{ ...tab, url: PAGE_URL + "#part" }, { ...tab, id: 2 }]) {
+    const { elements } = await loadReader(() => {
+      mock.tabsQuery = async () => [after];
+      return READING;
+    });
+    await click(elements["read-page"]);
+    assert.deepEqual(readingText(elements), changed);
+  }
+});
+
+test("step 8a the button is off without a normal page and while another action runs", async () => {
+  for (const options of [{ incognito: true }, { omitIncognito: true }, { tab: "chrome://settings/" }]) {
+    const { elements, sent } = await loadReader(READING, options);
+    assert.equal(elements["read-page"].disabled, true);
+    await click(elements["read-page"]);
+    assert.equal(sent.length, 0);
+  }
+  const held = deferred();
+  const { elements } = await loadReader(() => held.promise);
+  let running;
+  try {
+    running = startClick(elements["read-page"]);
+    await settle();
+    assert.equal(elements["auto-reject"].disabled, true);
+    assert.equal(elements["read-page"].disabled, true);
+  } finally {
+    held.resolve(READING);
+  }
+  await within(running, "read");
+  assert.equal(elements["auto-reject"].disabled, false);
+});
+
+test("step 8a a long list of headings is cut and says how many are left", async () => {
+  const blocks = Array.from({ length: 43 }, (_, i) => ({ kind: "heading", text: `Part ${i + 1}` }));
+  const { elements } = await loadReader({ ...READING, title: "", blocks });
+  await click(elements["read-page"]);
+  assert.equal(byTag(elements.reading, "li").length, 40);
+  assert.equal(readingText(elements)[0], "This page has no title.");
+  assert.equal(readingText(elements).at(-1), "And 3 more.");
+});
+
+test("step 8a a result goes away when the popup can no longer show this page", async () => {
+  const { elements } = await loadReader(READING);
+  await click(elements["read-page"]);
+  assert.notDeepEqual(readingText(elements), []);
+  mock.tabsQuery = async () => { throw new Error("no tab"); };
+  await click(buttonIn(sectionFor(elements, "Analytics"), "Allow"));
+  assert.deepEqual(readingText(elements), []);
+  assert.equal(elements["read-page"].disabled, true);
+});
+
+test("step 8a a reload or a new address takes the result away", async () => {
+  const gone = ["The page changed. Open The Platter again."];
+  for (const info of [{ status: "loading" }, { url: PAGE_URL + "/new" }]) {
+    const { elements } = await loadReader(READING);
+    mock.tabUpdated(1, info);
+    assert.deepEqual(readingText(elements), [], "nothing to take away");
+    await click(elements["read-page"]);
+    mock.tabUpdated(2, info);
+    mock.tabUpdated(1, { title: "New title" });
+    mock.tabUpdated(1, { status: "complete" });
+    assert.equal(readingText(elements).length, 4, "the result stays");
+    mock.tabUpdated(1, info);
+    assert.deepEqual(readingText(elements), gone);
+
+    const held = deferred();
+    const second = await loadReader(() => held.promise);
+    let running;
+    try {
+      running = startClick(second.elements["read-page"]);
+      await settle();
+      mock.tabUpdated(1, info);
+    } finally {
+      held.resolve(READING);
+    }
+    await within(running, "read");
+    assert.deepEqual(readingText(second.elements), gone, "the same address with a new page");
+  }
+});
+
+test("step 8a gaps and missing headings are said", async () => {
+  const { elements } = await loadReader({ ...READING, gaps: true, blocks: [{ kind: "paragraph", text: "We […] sell" }] });
+  await click(elements["read-page"]);
+  assert.deepEqual(readingText(elements).slice(1), [
+    "We read 1 piece of text, without menus, pop-ups, pictures and form fields. Nothing was saved or sent.",
+    "“[…]” marks a form field that we did not read. Look at the page for the full sentence.",
+    "We found no headings in this text.",
+  ]);
 });

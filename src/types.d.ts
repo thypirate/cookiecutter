@@ -118,3 +118,24 @@ type SweepAnswer = {
   error?: true;
   pageChanged?: true;
 };
+
+// One piece of the page's text, in the order in which it is shown.
+type TextBlock = {
+  kind: "heading" | "paragraph" | "item" | "cell";
+  text: string;
+};
+
+type PageReading =
+  | {
+      ok: true;
+      url: string;
+      title: string;
+      lang: string;
+      hiddenText: boolean;
+      gaps: boolean;
+      blocks: TextBlock[];
+    }
+  | {
+      ok: false;
+      reason: "empty" | "hidden" | "too-long";
+    };

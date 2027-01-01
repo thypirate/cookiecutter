@@ -47,6 +47,7 @@ const EXPECTED_PACKAGED = [
   "src/popup.css",
   "src/popup.html",
   "src/popup.js",
+  "src/reader.js",
   "src/storage.js",
 ];
 
@@ -248,8 +249,24 @@ function scanCss(source) {
   return findings;
 }
 
+// The only message to a page. The popup may send it once, in exactly this form.
+const PAGE_MESSAGE =
+  'browser.tabs.sendMessage(target.tabId, { type: "read-page", url: target.url }, { frameId: 0 })';
+
+function scanPopupJs(source) {
+  const parts = source.split(PAGE_MESSAGE);
+  const findings = scanJs(parts.join("null"));
+  if (parts.length > 2) findings.push("second page message");
+  if (parts.slice(0, -1).some((part) => /[\w$.]$/.test(part))) findings.push("other page message");
+  // Every other message goes to our own worker, written out in full.
+  const rest = parts.join("null").split("browser.runtime.sendMessage({").join("null");
+  if (/sendMessage/.test(rest)) findings.push("other page message");
+  return findings;
+}
+
 function scanShipped(rel, source) {
-  if (rel === "src/content.js") return scanContentJs(source);
+  if (rel === "src/content.js" || rel === "src/reader.js") return scanContentJs(source);
+  if (rel === "src/popup.js") return scanPopupJs(source);
   if (rel.endsWith(".js")) return scanJs(source);
   if (rel.endsWith(".html")) return scanHtml(source);
   if (rel.endsWith(".css")) return scanCss(source);
@@ -391,7 +408,7 @@ test("manifest has no unexpected entries or origins", () => {
   ]);
   assert.equal(manifest.minimum_chrome_version, "130");
   assert.deepEqual(Object.keys(manifest.icons).sort(), ["128", "16", "32", "48"]);
-  assert.equal(manifest.content_scripts.length, 1);
+  assert.equal(manifest.content_scripts.length, 2);
   assert.deepEqual(
     Object.keys(manifest.content_scripts[0]).sort(),
     ["all_frames", "js", "matches", "run_at"]
@@ -406,6 +423,37 @@ test("manifest content script order is banner-db.js then content.js", () => {
     "src/banner-db.js",
     "src/content.js",
   ]);
+});
+
+test("step 8a the reader runs in the top frame only and is a plain script", () => {
+  assert.equal(manifest.content_scripts.length, 2);
+  assert.deepEqual(manifest.content_scripts[1], {
+    matches: ["<all_urls>"],
+    js: ["src/reader.js"],
+    run_at: "document_idle",
+  });
+  assert.doesNotMatch(read("src/reader.js"), /^\s*(?:import|export)\b/m);
+  assert.doesNotMatch(read("src/reader.js"), /\bstorage\b|\bcookie/i);
+});
+
+test("step 8a the scanner allows one exact page message, in the popup only", () => {
+  assert.equal(read("src/popup.js").split(PAGE_MESSAGE).length, 2, "sent in one place");
+  const allowed = `await ${PAGE_MESSAGE};`;
+  assert.deepEqual(scanShipped("src/popup.js", allowed), []);
+  for (const [rel, source] of [
+    ["src/popup.js", allowed + allowed],
+    ["src/popup.js", allowed.replace("read-page", "other")],
+    ["src/popup.js", allowed.replace("frameId: 0", "frameId: 1")],
+    ["src/popup.js", allowed + 'browser.tabs.sendMessage(1, {});'],
+    ["src/popup.js", allowed + 'browser.tabs["sendMessage"]({ a: 1 });'],
+    ["src/popup.js", allowed + "(browser.tabs).sendMessage?.(22, {});"],
+    ["src/popup.js", allowed + "const { sendMessage } = browser.tabs;"],
+    ["src/popup.js", "await other" + PAGE_MESSAGE],
+    ["src/background.js", allowed],
+    ["src/reader.js", allowed],
+  ]) {
+    assert.notDeepEqual(scanShipped(rel, source), [], `${rel}: ${source}`);
+  }
 });
 
 test("manifest CSP has the exact directive set and no added origins", () => {
@@ -666,6 +714,7 @@ const popupMock = {
 globalThis.chrome = {
   tabs: {
     query: (...args) => popupMock.tabsQuery(...args),
+    onUpdated: { addListener() {} },
   },
   cookies: {
     getAll: async () => {
@@ -725,6 +774,8 @@ async function loadPopup(tabsQuery) {
     "site-label": makePopupElement(),
     status: makePopupElement(),
     "auto-reject": makePopupElement(),
+    "read-page": makePopupElement(),
+    reading: makePopupElement(),
   };
   globalThis.document = {
     getElementById: (id) => elements[id],
@@ -1143,7 +1194,7 @@ test("step 4b2 no source file reads a value field", () => {
     (name) => name.endsWith(".ts") && !name.endsWith(".d.ts") && name !== "content.ts"
   );
   assert.deepEqual(files.sort(), [
-    "ai.ts", "background.ts", "browser.ts", "cookie-db.ts", "page.ts", "popup.ts", "storage.ts",
+    "ai.ts", "background.ts", "browser.ts", "cookie-db.ts", "page.ts", "popup.ts", "reader.ts", "storage.ts",
   ]);
   for (const name of files) assert.deepEqual(findValueReads(readProject(`src/${name}`)), [], name);
 });
