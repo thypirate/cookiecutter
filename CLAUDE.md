@@ -34,7 +34,7 @@ Manifest V3. There are three separate contexts:
 | Context | Files | Module type |
 |---|---|---|
 | Service worker | `src/background.ts` | ES module |
-| Popup | `src/popup.html`, `src/popup.ts`, `src/popup.css`, `src/policy-rules.ts` | ES module |
+| Popup | `src/popup.html`, `src/popup.ts`, `src/popup.css`, `src/policy-rules.ts`, `src/policy-cookies.ts` | ES module |
 | Shared by worker and popup | `src/page.ts` | ES module |
 | Every page and frame | `src/banner-db.js`, then `src/content.ts` | Classic scripts. `import` does not work here. |
 | Every page, top frame | `src/reader.ts` | Classic script |
@@ -46,7 +46,7 @@ Manifest V3. There are three separate contexts:
 
 **Banners:** `src/content.ts` looks for one clear reject button inside a cookie banner: a button from `VENDOR_RULES` in that vendor's own banner, or an ordinary control whose whole label is in `STRICT_REJECT_LABELS`. It counts 8 visible seconds. After that it hides known banners, using `globalThis.__CG_EASYLIST_HIDE` from `src/banner-db.js`. Hiding a banner does not reject anything. The rules name what a banner looks like; anything else is left alone. Extend these lists with care, and do not add exceptions for single cases.
 
-**Reading:** after a click, the popup uses one `askPage()` call to ask for `read-page` or `find-privacy-pages`. The top-frame reader answers only our popup for the same normal HTTP(S) page. `read-page` reads the whole body, not only `main`, and returns visible headings, paragraphs, list items and cells. Menus, dialogs, fixed layers, frames and pictures are left out. Inside a sentence they leave `[…]` and set `gaps`, and so do a visible form field and words from the style sheet. It refuses empty or over-limit pages without cutting them. Then `policy-rules.ts` sorts the sentences by topic and says how they sound, and the popup shows them. The popup takes the result away when the tab reloads or gets a new address. `find-privacy-pages` checks visible link names for English privacy or cookie pages and returns safe addresses; `openLink()` opens one only after another **Open** click and a page check. Page text and links stay in the popup and are never saved, logged or sent elsewhere.
+**Reading:** after a click, the popup uses one `askPage()` call to ask for `read-page` or `find-privacy-pages`. The top-frame reader answers only our popup for the same normal HTTP(S) page. `read-page` reads the whole body, not only `main`, and returns visible headings, paragraphs, list items and cells. Menus, dialogs, fixed layers, frames and pictures are left out. Inside a sentence they leave `[…]` and set `gaps`, and so do a visible form field and words from the style sheet. It refuses empty or over-limit pages without cutting them. Then `policy-rules.ts` sorts the sentences by topic and says how they sound, and the popup shows them. For an accepted English policy, `policy-cookies.ts` also shows what the page says about the cookie names still listed in the popup. The popup takes the result away when the tab reloads or gets a new address. `find-privacy-pages` checks visible link names for English privacy or cookie pages and returns safe addresses; `openLink()` opens one only after another **Open** click and a page check. Page text and links stay in the popup and are never saved, logged or sent elsewhere.
 
 **Storage** (`storage.local`): `policy` (per category), `siteChoices[storeId][key][category]` (per site key, wins over `policy`), `policyAcks` (global warning acknowledgements per category), `siteChoiceAcks[storeId][key][category]` (site warning acknowledgements), `autoReject`. Keys come from `siteKeys(host)`; `covers(host, cookie)` decides whether a cookie belongs to a host. Old `sites` and `siteAcks` are never read.
 
@@ -64,6 +64,7 @@ Manifest V3. There are three separate contexts:
 - Use `document.URL` for the reader's address, not the `location` object: the scanner forbids location access.
 - Page scripts may not use `new URL(...)` or assign `href`, because the scanner forbids it. Use a link's own `href`.
 - Never let `src/policy-rules.ts` say what a company does, only how a sentence sounds. In doubt the sound is `unclear`. Do not use `.replace` or `.search` in `src/policy-rules.ts`.
+- `src/policy-cookies.ts` says where a name is, never what the cookie does or that a site hides something.
 - Cookie names come from websites. Put them in the page with `textContent`, never `innerHTML`.
 - `test/helpers.mjs` must load before any `src` module. It installs the fake `chrome` object.
 - The tests use a fake DOM and a fake cookie jar. They passed while the real extension clicked wrong buttons, so also check banner and cookie changes in a real browser.

@@ -73,7 +73,7 @@ const ABBREVIATION = /(?:\b(?:e\.g|i\.e|etc|inc|ltd|corp|co|llc|no|vs|approx|art
 // Such a sentence changes the one before it, so both stay together.
 const TURN = /^["'“‘([]*(?:however|but|except\w*|unless|that said|nevertheless|otherwise|elsewhere|only|instead|there (?:is|are) (?:\w+ )?exceptions?|(?:the|one|an|our) exceptions?|(?:this|these|that|those|the above) (?:do not|does not|excludes?|statements?|sentences?|claims?|is not|are not|is false|is wrong))\b/i;
 
-function splitSentences(text: string): string[] {
+export function splitSentences(text: string): string[] {
   const out: string[] = [];
   let open = false;
   for (const piece of text.split(/(?<=[.!?]["'”’)\]]{0,2})\s+(?=["'“‘([]{0,2}[\p{Lu}\d])/u)) {

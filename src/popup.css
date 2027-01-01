@@ -54,6 +54,7 @@ header h1 { margin: 0; font-size: 15px; }
 #reading .reading-title { color: var(--text); font-weight: 600; }
 #reading h2 { margin: 12px 0 0; font-size: 13px; }
 #reading .page-link { margin-top: 10px; color: var(--text); font-weight: 600; }
+#reading .cookie-name { color: var(--text); font-weight: 600; }
 #reading .page-link + p { margin-top: 2px; }
 #reading ul { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
 #reading li { margin-top: 4px; }

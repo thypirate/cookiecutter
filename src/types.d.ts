@@ -125,6 +125,10 @@ type TextBlock = {
   text: string;
   // Only for an item of a list inside another list: 2 or more.
   level?: number;
+  // Only inside a table: texts with the same number are in the same row.
+  row?: number;
+  // Only for the whole text of a row's first cell.
+  first?: true;
 };
 
 type PageLink = { label: string; address: string };

@@ -44,6 +44,7 @@ const EXPECTED_PACKAGED = [
   "src/icons/icon32.png",
   "src/icons/icon48.png",
   "src/page.js",
+  "src/policy-cookies.js",
   "src/policy-rules.js",
   "src/popup.css",
   "src/popup.html",
@@ -452,7 +453,18 @@ test("step 8a the reader runs in the top frame only and is a plain script", () =
     run_at: "document_idle",
   });
   assert.doesNotMatch(read("src/reader.js"), /^\s*(?:import|export)\b/m);
-  assert.doesNotMatch(read("src/reader.js"), /\bstorage\b|\.\s*cookie|\[\s*["'`]cookie|cookieStore/i);
+  const readsCookie = /\bstorage\b|\.\s*cookie|\[\s*["'`]cookie|cookieStore|\{[^{}]*\bcookie\b[^{}]*\}\s*=/i;
+  assert.doesNotMatch(read("src/reader.js"), readsCookie);
+  assert.match("const { cookie } = document;", readsCookie);
+});
+
+test("step 8d review the popup and the reader know only two page messages", () => {
+  const known = ["find-privacy-pages", "read-page"];
+  const typesIn = (source, pattern) => [...new Set([...source.matchAll(pattern)].map((match) => match[1]))].sort();
+  assert.deepEqual(typesIn(read("src/reader.js"), /\btype\s*===\s*"([^"]+)"/g), known);
+  assert.deepEqual(typesIn(read("src/popup.js"), /\baskPage\(\s*"([^"]+)"/g), known);
+  assert.equal(read("src/popup.js").match(/\baskPage\(/g).length, 3, "one function, two calls");
+  assert.equal(read("src/reader.js").match(/\btype\b/g).length, 3, "read once, compared twice");
 });
 
 test("step 8a the scanner allows one exact page message, in the popup only", () => {
@@ -1045,6 +1057,10 @@ function runContentVm({ autoReject, buttons = [], bannerNodes = [] }) {
       return makeElement("created", true);
     },
     write: sinkError("document.write"),
+    createRange: () => ({
+      selectNodeContents() {},
+      getClientRects: () => [{ top: 10, left: 10, right: 20, bottom: 20 }],
+    }),
   };
   const context = {
     document: doc,
@@ -1246,7 +1262,7 @@ test("step 4b2 no source file reads a value field", () => {
     (name) => name.endsWith(".ts") && !name.endsWith(".d.ts") && name !== "content.ts"
   );
   assert.deepEqual(files.sort(), [
-    "ai.ts", "background.ts", "browser.ts", "cookie-db.ts", "page.ts", "policy-rules.ts", "popup.ts", "reader.ts", "storage.ts",
+    "ai.ts", "background.ts", "browser.ts", "cookie-db.ts", "page.ts", "policy-cookies.ts", "policy-rules.ts", "popup.ts", "reader.ts", "storage.ts",
   ]);
   for (const name of files) assert.deepEqual(findValueReads(readProject(`src/${name}`)), [], name);
 });

@@ -231,6 +231,14 @@ class FakeDocument extends FakeNode {
   getElementById(id) {
     return descendants(this).find((el) => el.getAttribute("id") === id) ?? null;
   }
+  // Text lies where its element is, unless a test gives it another place.
+  createRange() {
+    let node;
+    return {
+      selectNodeContents: (next) => { node = next; },
+      getClientRects: () => [{ ...node.parentNode.rect, ...node.parentNode.textRect }],
+    };
+  }
   addEventListener(type, fn) {
     if (!this._eventListeners.has(type)) {
       this._eventListeners.set(type, new Set());
@@ -536,7 +544,8 @@ function runContentScript(
     Date: {
       now: () => clock.now(),
     },
-    getComputedStyle: (el) => {
+    getComputedStyle: (el, part) => {
+      if (part) return { content: "none", ...el.parts?.[part] };
       if (styleTracker) styleTracker.push(el);
       return (
         el?.computedStyle || {
@@ -3002,7 +3011,7 @@ test("step 5b round 2 banners that float or can be pressed still hide", () => {
     "input button": banner({}, h("input", { attrs: { type: "button", value: "OK" } })),
     fixed: banner({ style: { position: "fixed" } }),
     sticky: banner({ style: { position: "sticky" } }),
-    "fixed part": banner({}, h("div", { style: { position: "fixed" } })),
+    "fixed part": h("div", { className: "privacy-banner" }, h("div", { style: { position: "fixed" } }, "Usamos cookies.")),
   };
   for (const [label, match] of Object.entries(cases)) {
     assert.equal(hiddenAfterWait([match], match), true, label);
@@ -3013,7 +3022,7 @@ test("step 5b round 2 banners that float or can be pressed still hide", () => {
 
 test("step 8a review a Reject button with an unclear label is not clicked", () => {
   const cases = {
-    "words from the style sheet": (reject) => { reject.computedStyle.content = '"Accept all"'; },
+    "words from the style sheet": (reject) => { reject.parts = { "::before": { content: '"Accept all"' } }; },
     "transparent label": (reject, span) => { span.computedStyle.opacity = "0"; },
     "label without colour": (reject, span) => { span.computedStyle.color = "rgba(0, 0, 0, 0)"; },
     "label without size": (reject, span) => { span.computedStyle.fontSize = "0px"; },
@@ -3121,4 +3130,84 @@ test("step 8a review policy text with a button stays, a banner with an answer hi
     "floating policy title": h("div", { className: "privacy-banner", style: { position: "fixed" } }, h("h2", {}, "Cookie policy"), "We use cookies.", h("button", {}, "OK")),
   };
   for (const [label, match] of Object.entries(hide)) assert.equal(hiddenAfterWait([match], match), true, label);
+});
+
+test("step 8d review a label that is cut, tiny, colourless or covered by a picture is not clicked", () => {
+  const clicksOf = (change, label = "Reject all") => {
+    const button = h("button", {}, label);
+    change(button);
+    const panel = h("section", { attrs: { role: "dialog" } }, h("p", {}, "We use cookies for analytics."), h("button", {}, "Accept all"), button);
+    const doc = makeDocument({ bodyChildren: [panel] });
+    runContentScript(doc).advance(1000);
+    return totalClicks(doc);
+  };
+  const styled = (style) => (button) => Object.assign(button.computedStyle, style);
+  assert.equal(clicksOf(() => {}), 1, "plain");
+  assert.equal(clicksOf(styled({ textIndent: "0px", fontSize: "13px", webkitTextFillColor: "rgb(0, 0, 0)" })), 1, "plain style");
+  const unclear = {
+    "moved out with text-indent": styled({ textIndent: "-9999px" }),
+    "no fill": styled({ webkitTextFillColor: "rgba(0, 0, 0, 0)" }),
+    "tiny letters": styled({ fontSize: "1px" }),
+    "almost clear": styled({ opacity: "0.05" }),
+    "picture after it": (button) => { button.parts = { "::after": { content: '""', backgroundImage: 'url("data:,x")' } }; },
+    "picture before it": (button) => { button.parts = { "::before": { content: 'url("data:,x")' } }; },
+    "text right of the button": (button) => { button.textRect = { left: 70, right: 170 }; },
+    "text below the button": (button) => { button.textRect = { top: 50, bottom: 70 }; },
+  };
+  for (const [label, change] of Object.entries(unclear)) assert.equal(clicksOf(change), 0, label);
+  const inside = (style) => h("span", { style, rect: { right: 14, width: 4 } }, "Reject all");
+  for (const [overflow, clicks] of [["hidden", 0], ["clip", 0], ["visible", 1]]) {
+    const span = inside({ overflow });
+    span.textRect = { left: 10, right: 90 };
+    assert.equal(clicksOf(() => {}, span), clicks, overflow);
+  }
+});
+
+test("step 8d review a dialog about friends, devices or edits is not rejected", () => {
+  const clicksOf = (attrs, ...inside) => {
+    const doc = makeDocument({ bodyChildren: [h("section", { attrs: { role: "dialog", ...attrs } }, ...inside, h("button", {}, "Accept all"), h("button", { id: attrs.button }, "Reject all"))] });
+    runContentScript(doc).advance(1000);
+    return totalClicks(doc);
+  };
+  const say = (...texts) => clicksOf({}, ...texts.map((text) => h("p", {}, text)));
+  for (const texts of [
+    ["We use cookies to show your pending friend requests.", "Accept or reject them all on this site."],
+    ["We use cookies.", "Three new devices want access to your data."],
+    ["We use cookies.", "Review the proposed edits to your website content."],
+    ["We use cookies.", "Choose a new password."],
+    ["We use cookies to show your pending friend requests."],
+  ]) assert.equal(say(...texts), 0, texts.join(" "));
+  for (const texts of [
+    ["We use cookies to deliver our services and to keep your account safe."],
+    ["We use cookies.", "Our partners use them to measure visits to this site.", "You can change your choices at any time."],
+  ]) assert.equal(say(...texts), 1, texts.join(" "));
+  const vendor = (heading, attrs = {}) => {
+    const box = h("div", { id: "onetrust-consent-sdk", attrs: { role: "dialog", ...attrs } }, h("h2", {}, heading), h("button", { id: "onetrust-reject-all-handler" }, "Reject all"));
+    const doc = makeDocument({ bodyChildren: [box] });
+    runContentScript(doc).advance(1000);
+    return totalClicks(doc);
+  };
+  assert.equal(vendor("Friend requests"), 0);
+  assert.equal(vendor("Hello", { "aria-label": "Team invitations" }), 0);
+  for (const heading of ["Your choice", "Ihre Privatsphäre", "We value your privacy"]) assert.equal(vendor(heading), 1, heading);
+});
+
+test("step 8d review a policy or an article in a banner's container stays", () => {
+  const box = (options, ...inside) => h("div", { className: "cmplz-cookiebanner", ...options }, ...inside);
+  const fixed = { style: { position: "fixed" } };
+  const stay = [
+    box({}, h("h2", {}, "Privacy policy"), h("p", {}, "We sell your purchase history to advertisers."), h("button", {}, "Close")),
+    box({}, h("h2", {}, "Privacy notice"), h("p", {}, "We store records for seven years."), h("button", {}, "OK")),
+    box({}, h("h2", {}, "Cookie policy"), h("p", {}, "Details of retention."), h("button", {}, "View accepted terms")),
+    box({}, h("h2", {}, "Our interview"), h("p", {}, "Read the full text."), h("button", { style: { position: "sticky" } }, "Share")),
+    box({}, h("p", {}, "The full text."), h("button", {}, "View accepted terms")),
+  ];
+  for (const match of stay) assert.equal(hiddenAfterWait([match], match), false, match.textContent);
+  const hide = [
+    box({}, "We use cookies.", h("button", {}, "Accept all")),
+    box(fixed, h("h2", {}, "Cookie policy"), "We use cookies.", h("button", {}, "OK")),
+    box({}, h("div", fixed, h("p", {}, "We use cookies."))),
+    box({}, h("div", fixed, h("h2", {}, "Cookie policy"), h("button", {}, "OK"))),
+  ];
+  for (const match of hide) assert.equal(hiddenAfterWait([match], match), true, match.textContent);
 });

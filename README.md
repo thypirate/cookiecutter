@@ -16,7 +16,8 @@ It is for people who care about privacy and are tired of cookie banners and popu
 - Sorts an English privacy or cookie policy by topic when you press "Explain
   this page". It shows the sentences, says how they sound ("sounds like yes",
   "look closer") and explains each topic in plain words. Menus, pop-ups,
-  pictures and form fields are left out. Everything stays in the popup.
+  pictures and form fields are left out. It also shows what the page says about
+  the cookies in the list, by name only. Everything stays in the popup.
 - "Find privacy pages" lists the privacy and cookie pages linked on the open
   page. It knows English link names only. A page opens only when you press
   "Open".

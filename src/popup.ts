@@ -1,6 +1,7 @@
 import browser from "./browser.js";
 import { CATEGORIES, classify } from "./cookie-db.js";
 import { describeCookie } from "./ai.js";
+import { findCookieNames, type CookieMatch } from "./policy-cookies.js";
 import { explainPolicy, type PolicyPart, type PolicyTopic, type Verdict } from "./policy-rules.js";
 import {
   isOwnPartition,
@@ -44,6 +45,8 @@ let autoRejectKnown = false;
 let actionBusy = false;
 let shownPage: Page | null = null;
 let shownUrl = "";
+// The names of the cookies in the list below. Never their values.
+let shownNames: string[] = [];
 // Goes up when the open page loads again or changes its address.
 let pageVersion = 0;
 let siteNote: HTMLElement | null = null;
@@ -631,6 +634,11 @@ async function refresh(shown: PopupPage | null = null): Promise<void> {
   $site.textContent = host;
   shownPage = page;
   shownUrl = String(tab.url);
+  const names = cookies.map(({ name }) => name);
+  const changed = names.length !== shownNames.length || names.some((name, index) => name !== shownNames[index]);
+  shownNames = names;
+  // The comparison was made for other cookies. We do not read the page again.
+  if (changed) $reading.querySelector(".site-cookies")?.replaceChildren(makeElement("p", "", OLD_COOKIES_TEXT));
   const groups = await enrichUnknown(groupByCategory(cookies));
   render(host, storeId, state, groups, refreshed);
 }
@@ -654,6 +662,26 @@ const MORE_LINKS_TEXT = "There may be more such links on this page.";
 const NO_LINKS_TEXT =
   "We could not find a link to another privacy or cookie page here. We only know English link names for now. Look at the bottom of the page or in its menu.";
 const PART_SEARCHED_TEXT = "This page is so big that we only searched a part of it.";
+const OLD_COOKIES_TEXT =
+  "The cookies changed. Press “Explain this page” again to see what the page says about them.";
+const NO_COOKIES_TEXT = "We see no cookies of this site now, so there is nothing to compare.";
+const NAMES_TEXT =
+  "We looked for the names of the cookies listed below in this text. Cookies that are already deleted are not compared. A site can describe its own cookies wrongly, so this changes nothing in the list.";
+const MATCHES: Record<CookieMatch["found"], { title: string; about: string }> = {
+  name: { title: "Named here", about: "This is the part of the page that has the name." },
+  pattern: {
+    title: "Maybe meant here",
+    about: "We did not find the full name in the text that we read, but a form with a placeholder, such as “*”, that seems to fit.",
+  },
+  word: {
+    title: "We cannot tell",
+    about: "These letters are on this page, but they could be an ordinary word or a part of another name there. Read the text to see if it means the cookie.",
+  },
+  none: {
+    title: "Name not found",
+    about: "We did not find these names in the text that we read. They may be described on another page or in other words.",
+  },
+};
 const LEGAL_TEXT = "The rules can miss or misread things. This is not legal advice.";
 const EXPLAIN_REASONS = {
   language: "We can only explain policies in English for now.",
@@ -701,12 +729,7 @@ function showTopic(topic: PolicyTopic): HTMLElement {
       const text = sound === "unclear" ? "We cannot tell what this one means:" : `This one ${SOUNDS[sound]}:`;
       details.appendChild(makeElement("p", "", text));
     }
-    // Two excerpts can have other text between them on the page.
-    const quote = makeElement("blockquote");
-    quote.replaceChildren(
-      ...excerpts.map((excerpt, index) => makeElement("p", "", index ? `… ${excerpt}` : excerpt))
-    );
-    details.appendChild(quote);
+    details.appendChild(showQuote(excerpts));
   }
   if (topic.more) details.appendChild(makeElement("p", "", `And ${topic.more} more on the page.`));
   return details;
@@ -724,6 +747,41 @@ function showShort(parts: PolicyPart[]): HTMLElement {
     }
   }
   return list;
+}
+
+function showQuote(pieces: string[]): HTMLElement {
+  // Two pieces can have other text between them on the page.
+  const quote = makeElement("blockquote");
+  quote.replaceChildren(...pieces.map((piece, index) => makeElement("p", "", index ? `… ${piece}` : piece)));
+  return quote;
+}
+
+// The cookies of this site beside what the page says about them.
+function showCookies(blocks: TextBlock[]): HTMLElement {
+  const part = makeElement("div", "site-cookies");
+  part.replaceChildren(...compareCookies(blocks));
+  return part;
+}
+
+function compareCookies(blocks: TextBlock[]): HTMLElement[] {
+  const head = makeElement("h2", "", "This site’s cookies");
+  const matches = findCookieNames(shownNames, blocks);
+  if (!matches.length) return [head, makeElement("p", "", NO_COOKIES_TEXT)];
+  const parts: HTMLElement[] = [head, makeElement("p", "", NAMES_TEXT)];
+  for (const found of ["name", "pattern", "word", "none"] as const) {
+    const group = matches.filter((match) => match.found === found);
+    if (!group.length) continue;
+    const { title, about } = MATCHES[found];
+    const details = makeElement("details");
+    details.appendChild(makeElement("summary", "", `${title}: ${group.length}`));
+    details.appendChild(makeElement("p", "", about));
+    for (const { name, quote } of group) {
+      details.appendChild(makeElement("p", "cookie-name", name));
+      if (quote.length) details.appendChild(showQuote(quote));
+    }
+    parts.push(details);
+  }
+  return parts;
 }
 
 function showReading(reading: PageReading & { ok: true }, host: string): void {
@@ -748,7 +806,7 @@ function showReading(reading: PageReading & { ok: true }, host: string): void {
       makeElement("p", "", `${explained.notFound.join(", ")}. ${NOT_FOUND_TEXT}`)
     );
   }
-  parts.push(makeElement("p", "", LEGAL_TEXT));
+  parts.push(showCookies(reading.blocks), makeElement("p", "", LEGAL_TEXT));
   $reading.replaceChildren(...parts);
 }
 

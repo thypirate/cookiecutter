@@ -3217,6 +3217,8 @@ test("step 8a nothing is read before the click, then one exact message is sent",
     "We do not sell your personal data, and you can read more about this below.",
     "Not found",
     "Collecting data, Ads, Training AI, Where you are, Health, Face, voice or fingerprints, Children, Other countries, How long they keep it, Using cookies, Cookies for ads, Cookies that measure, Cookies from other companies, Seeing your data, Deleting your data, Correcting your data, Saying no, Consent, Complaining, Agreeing without a click, Changes to this text. " + NOT_FOUND,
+    "This site’s cookies",
+    "We see no cookies of this site now, so there is nothing to compare.",
     LEGAL,
   ]);
   assert.equal(byTag(elements.reading, "blockquote").length, 2);
@@ -3483,4 +3485,74 @@ test("step 8c a failed open is said, and the buttons wait for a running action",
   assert.equal(opened.length, 1);
   assert.equal(elements.status.textContent, "Could not open this page.");
   assert.ok(open().every((button) => !button.disabled));
+});
+
+// ── Step 8d: the cookies beside the policy ──────────────────────────────────
+const COOKIE_READING = {
+  ...READING,
+  blocks: [
+    ...READING.blocks,
+    { kind: "cell", text: "_ga", row: 1 },
+    { kind: "cell", text: "Counts <b>visits</b>", row: 1 },
+    { kind: "paragraph", text: "We also set _ga_*." },
+    { kind: "paragraph", text: "A session is short." },
+  ],
+};
+const groupsOf = (elements) =>
+  byTag(elements.reading, "details")
+    .map((details) => walk(details).map((node) => node.textContent).filter(Boolean))
+    .filter(([summary]) => /^(?:Named here|Maybe meant here|We cannot tell|Name not found): /.test(summary));
+
+test("step 8d the page's words stand beside each cookie, and the list below stays", async () => {
+  const cookies = ["_ga", "_ga_AB12", "session", "secret_1", "_ga"].map((name, at) =>
+    baseCookie(name, at === 4 ? ".example.com" : "www.example.com"));
+  const { elements, sent } = await loadReader(COOKIE_READING, { cookies });
+  const before = walk(elements.content).map((node) => node.textContent).join("|");
+  const writes = mock.setCalls.length;
+  const messages = mock.sentMessages.length;
+  await click(elements["read-page"]);
+  assert.deepEqual(groupsOf(elements), [
+    ["Named here: 1", "This is the part of the page that has the name.", "_ga", "_ga", "… Counts <b>visits</b>"],
+    ["Maybe meant here: 1", "We did not find the full name in the text that we read, but a form with a placeholder, such as “*”, that seems to fit.", "_ga_AB12", "We also set _ga_*."],
+    ["We cannot tell: 1", "These letters are on this page, but they could be an ordinary word or a part of another name there. Read the text to see if it means the cookie.", "session", "A session is short."],
+    ["Name not found: 1", "We did not find these names in the text that we read. They may be described on another page or in other words.", "secret_1"],
+  ]);
+  assert.ok(readingText(elements).includes(
+    "We looked for the names of the cookies listed below in this text. Cookies that are already deleted are not compared. A site can describe its own cookies wrongly, so this changes nothing in the list."
+  ));
+  assert.equal(walk(elements.content).map((node) => node.textContent).join("|"), before, "the cookie list stays");
+  assert.deepEqual([mock.setCalls.length, mock.sentMessages.length], [writes, messages], "nothing saved or sent");
+  assert.deepEqual(sent, [[1, { type: "read-page", url: PAGE_URL }, { frameId: 0 }]], "no name leaves the popup");
+});
+
+test("step 8d review the comparison goes away when the cookies change", async () => {
+  const { elements, sent } = await loadReader(COOKIE_READING, { cookies: [baseCookie("_ga", ".example.com")] });
+  await click(elements["read-page"]);
+  assert.deepEqual(groupsOf(elements).map(([summary]) => summary), ["Named here: 1"]);
+  const press = (name) => click(byTag(sectionFor(elements, "Analytics"), "button").find((button) => button.textContent === name));
+  await press("Refuse");
+  routeMessages(() => {
+    mock.cookies = [];
+    return { removed: 1, kept: 0, failed: 0 };
+  });
+  await press("Refuse anyway");
+  assert.deepEqual(groupsOf(elements), []);
+  assert.ok(readingText(elements).includes("The cookies changed. Press “Explain this page” again to see what the page says about them."));
+  assert.ok(readingText(elements).includes("In short"), "the explanation stays");
+  assert.equal(sent.length, 1, "the page was not read again");
+});
+
+test("step 8d only the cookies in the list below are compared", async () => {
+  const other = { ...baseCookie("_ga", ".other.test") };
+  const { elements } = await loadReader(COOKIE_READING, { cookies: [baseCookie("_ga_AB12", ".example.com"), other] });
+  await click(elements["read-page"]);
+  assert.deepEqual(groupsOf(elements).map(([summary]) => summary), ["Maybe meant here: 1"]);
+});
+
+test("step 8d a page that we cannot explain is not compared", async () => {
+  const blocks = [{ kind: "paragraph", text: "We bake bread with the cookie _ga and it is good for you and for the day." }];
+  const { elements } = await loadReader({ ...READING, blocks }, { cookies: [baseCookie("_ga", ".example.com")] });
+  await click(elements["read-page"]);
+  assert.deepEqual(groupsOf(elements), []);
+  assert.ok(!readingText(elements).includes("This site’s cookies"));
 });

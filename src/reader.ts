@@ -16,6 +16,12 @@
     gaps: boolean;
     root: Element;
     lists: number;
+    row: number;
+    rows: number;
+    // Cells seen so far in this row. Counting stops being safe (-1) when a first
+    // cell above reaches down into the next rows.
+    cells: number;
+    skips: number;
   };
 
   const api = globalThis.browser ?? globalThis.chrome;
@@ -84,16 +90,22 @@
     if (text.includes(GAP)) walk.gaps = true;
     walk.chars += text.length;
     if (walk.chars > MAX_CHARS) throw new TooLong();
-    const nested = kind === "item" && walk.lists > 1;
-    walk.blocks.push(nested ? { kind, text, level: walk.lists } : { kind, text });
+    const block: TextBlock = { kind, text };
+    if (kind === "item" && walk.lists > 1) block.level = walk.lists;
+    if (walk.row) block.row = walk.row;
+    walk.blocks.push(block);
   }
 
   function addGap(walk: Walk): void {
+    walk.skips++;
     walk.text += ` ${GAP} `;
   }
 
-  // Words in a picture, or words that the style sheet adds.
+  // Words in a picture, or words that the style sheet adds. A wide picture may
+  // hold words too. A square one is most likely an icon.
   function hasPictureWords(el: Element): boolean {
+    const { width, height } = el.getBoundingClientRect();
+    if (width >= 20 && width > height * 1.5) return true;
     if (el.localName === "img") return /\p{L}/u.test(el.getAttribute("alt") || "");
     return Array.from(el.querySelectorAll("text, foreignObject")).some((part) => /\p{L}/u.test(part.textContent || ""));
   }
@@ -148,6 +160,17 @@
     const covered = none || style.contentVisibility === "hidden";
     const isList = tag === "ul" || tag === "ol";
     if (isList) walk.lists++;
+    // A table inside a cell must not change the row of the cells after it.
+    const { row, cells, skips } = walk;
+    const isCell = tag === "td" || tag === "th";
+    const isFirst = isCell && walk.cells === 0;
+    if (tag === "table") walk.cells = 0;
+    if (tag === "tr") {
+      walk.row = ++walk.rows;
+      if (walk.cells > 0) walk.cells = 0;
+    }
+    if (isCell && walk.cells >= 0) walk.cells++;
+    const firstBlock = walk.blocks.length;
     if (shown && !covered && addsWords(el, "::before")) addGap(walk);
     for (const child of shownChildren(el)) {
       if (++walk.nodes > MAX_NODES) throw new TooLong();
@@ -162,10 +185,17 @@
     if (shown && !covered && addsWords(el, "::after")) addGap(walk);
     border(own);
     if (isList) walk.lists--;
+    walk.row = row;
+    if (tag === "table") walk.cells = cells;
+    if (!isFirst) return;
+    const [whole, more] = walk.blocks.slice(firstBlock);
+    const spans = (name: string) => !/^\s*1?\s*$/.test(el.getAttribute(name) || "");
+    if (spans("rowspan")) walk.cells = -1;
+    else if (whole && !more && walk.skips === skips && !spans("colspan")) whole.first = true;
   }
 
   function readText(el: Element): Walk {
-    const walk: Walk = { blocks: [], text: "", chars: 0, hidden: 0, nodes: 0, gaps: false, lists: 0, root: el };
+    const walk: Walk = { blocks: [], text: "", chars: 0, hidden: 0, nodes: 0, gaps: false, lists: 0, row: 0, rows: 0, cells: -1, skips: 0, root: el };
     visit(walk, el, "paragraph", false, 0);
     endBlock(walk, "paragraph");
     return walk;
@@ -217,8 +247,54 @@
 
   // Empty when a part of the name cannot be read: then we do not know it.
   function labelOf(link: Element): string {
-    const text = readText(link).blocks.map((block) => block.text).join(" ");
-    return text.includes(GAP) ? "" : text;
+    const { blocks, skips } = readText(link);
+    return skips ? "" : blocks.map((block) => block.text).join(" ");
+  }
+
+  const NO_COLOR = /^(?:transparent|rgba\(.*,\s*0\))$/;
+  const MIN_FONT = 6;
+
+  // Each piece of the name must have a colour and a size, and no box around it
+  // may cut it off. What we can scroll to counts as seen.
+  function isReadable(link: Element): boolean {
+    const visit = (node: Node): boolean => {
+      if (node.nodeType === 3) {
+        if (!(node.textContent || "").trim()) return true;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return [...range.getClientRects()].every((rect) => isUncut(node, rect));
+      }
+      if (node.nodeType !== 1) return true;
+      const style = getComputedStyle(node as Element);
+      if (style.display === "none") return true;
+      if (NO_COLOR.test(style.color) || NO_COLOR.test(style.webkitTextFillColor) || parseFloat(style.fontSize) < MIN_FONT) return false;
+      return [...shownChildren(node as Element)].every(visit);
+    };
+    return visit(link);
+  }
+
+  function parentOf(node: Node): Element | null {
+    const slot = (node as Element | Text).assignedSlot;
+    if (slot) return slot;
+    return node.parentElement ?? (node.parentNode as ShadowRoot | null)?.host ?? null;
+  }
+
+  function isUncut(text: Node, rect: DOMRect): boolean {
+    let { left, right, top, bottom } = rect;
+    for (let el = parentOf(text); el && el !== document.body && el !== document.documentElement; el = parentOf(el)) {
+      const { clipPath, overflowX, overflowY } = getComputedStyle(el);
+      if (clipPath !== "none") return false;
+      const flows = overflowX === "visible" && overflowY === "visible";
+      if (flows) continue;
+      const box = el.getBoundingClientRect();
+      if (/auto|scroll/.test(overflowX + overflowY)) {
+        ({ left, right, top, bottom } = box);
+        continue;
+      }
+      const middle = (top + bottom) / 2;
+      if (left < box.left - 2 || right > box.right + 2 || middle < box.top || middle > box.bottom) return false;
+    }
+    return right + window.scrollX > 0 && bottom + window.scrollY > 0;
   }
 
   function isSeen(link: HTMLAnchorElement): boolean {
@@ -227,7 +303,7 @@
     const { clipPath, clip, color, fontSize } = getComputedStyle(link);
     return (
       width >= 2 && height >= 2 && clipPath === "none" && clip === "auto" &&
-      parseFloat(fontSize) > 0 && !/^(?:transparent|rgba\(.*,\s*0\))$/.test(color)
+      parseFloat(fontSize) >= MIN_FONT && !NO_COLOR.test(color)
     );
   }
 
@@ -252,7 +328,7 @@
         const link = el as HTMLAnchorElement;
         const address = addressOf(link);
         const label = address && isSeen(link) ? labelOf(link) : "";
-        if (address && !links.has(address) && isPageLabel(label)) {
+        if (address && !links.has(address) && isPageLabel(label) && isReadable(link)) {
           if (links.size === MAX_LINKS) throw new TooLong();
           links.set(address, { label, address });
         }

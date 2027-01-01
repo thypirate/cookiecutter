@@ -329,16 +329,20 @@ popup using two paths that share one safety check:
    Labels with conflicting title/ARIA, or unresolved label references, are
    skipped. So is a button when a part inside it has another `alt`, `title` or
    `aria-label`, a slot, a shadow root or an `aria-labelledby`, when the style
-   sheet adds words to it, or when its text is transparent, cut away, outside the
-   button or has no size. A picture, canvas, frame or background picture in a
-   button may show other words, so that button is skipped too. Text in footer, aside, contentinfo or
+   sheet adds words to it, or when its text is transparent, tiny, cut away or
+   outside the button. The place of each piece of text is measured. A picture,
+   canvas, frame or background picture in a button, also one that the style sheet
+   adds before or after it, may show other words, so that button is skipped too. Text in footer, aside, contentinfo or
    complementary boilerplate is excluded unless it is the panel itself. A
    generic panel's name (`aria-label` and `aria-labelledby`), description
    (`aria-describedby`), every heading (or a cookie category such as “Analytics”), each sentence
    before “we use cookies”
    and every question must be about cookies, privacy or consent. Each later
    sentence must be about that too, or use a word that cookie banners have
-   (`BANNER_WORDS`) and name no other subject (`OTHER_SUBJECT`). A sentence that
+   (`BANNER_WORDS`) and name no other subject (`OTHER_SUBJECT`). Words such as
+   “data” or “site” alone do not count. Requests, invitations, bookings and the
+   like (`OTHER_DECISION`) always stop the click, also beside “cookies” and, in a
+   heading or name, in a vendor's own container. A sentence that
    asks to accept, reject or approve something else, such as invitations, also
    stops the click. A colon,
    semicolon, dash, bar or new line also ends a sentence. Slotted text counts where it is shown.
@@ -357,8 +361,11 @@ popup using two paths that share one safety check:
    roots and slots unless it floats in a fixed/dialog layer. A long-list match
    with text hides only if it has cookie/consent evidence, at most 2000
    characters, and floats (fixed, sticky or dialog) or contains a visible button
-   that rejects, accepts or closes (“Continue” and “Settings” do not count). In the normal page flow, a heading such as
-   “Cookie Policy”, “Privacy notice” or “How long we keep your data” keeps it. An
+   that rejects, accepts or closes (“Continue” and “Settings” do not count). It
+   floats when it is a layer, is inside one, or has all its text in one; a single
+   floating button is not enough. In the normal page flow, a heading such as
+   “Cookie Policy”, “Privacy notice” or “How long we keep your data” always keeps
+   it, whatever buttons it has. An
    empty backdrop hides too. Curated containers may be longer and need no cookie
    words, but one with text must float or have an answer button too. Any container with such a heading and no answer button stays, also a
    curated or floating one. “Close account” is not an answer button. It never changes page scroll, so a site that locked scrolling for its
@@ -386,12 +393,16 @@ Nothing is read until the popup asks. The reader walks visible headings,
 paragraphs, list items and table cells in document order, including text in open
 shadow roots, assigned slots and closed `<details>`. The whole body is read, not only its main part, because a policy may have text
 beside it. Headers, footers and sidebars are therefore read too. CSS can show
-parts in another order than the document has them.
+parts in another order than the document has them. Texts in the same table row
+carry the same `row` number, so a cookie name is kept beside its own cells. The
+whole text of a row's first cell is marked `first`. A cell with several texts,
+one that spans columns, and the rows below a first cell that reaches down are not.
 
 The walk skips scripts, navigation, frames, dialogs and fixed layers. Visible
 ones inside a sentence leave `[…]`, because they may hold a “not”; scripts and
 styles never do. Words in a picture (`alt`, or any text in an SVG) and words that
-the style sheet adds leave `[…]` too. An item of a list inside a list carries its `level` (2 or more).
+the style sheet adds leave `[…]` too. So does a wide picture, because it may show
+words that we cannot read; a square one is taken for an icon. An item of a list inside a list carries its `level` (2 or more).
 Button text is read, because policy pages often use a button to open a section.
 A visible form field, switch or editable part is not read: it leaves `[…]` in
 the text and sets `gaps`, so that “We [switch] sell data” never becomes “We sell
@@ -407,7 +418,8 @@ characters), language, `hiddenText`, `gaps` and the text blocks. It is
 held only in the popup: it is not saved, logged or sent anywhere.
 
 For `find-privacy-pages`, the reader looks through the whole page, including
-menus, banners and open shadow roots, but leaves out links that cannot be seen.
+menus, banners and open shadow roots, but leaves out links that cannot be seen
+or whose name is partly skipped, colourless, tiny, cut off or outside the page.
 The visible link name decides, in English only; the address is not searched. A
 link is left out when a part of its name cannot be read. It returns
 at most ten unique HTTP(S) addresses. Each has no user name or password, is
@@ -443,6 +455,26 @@ first, and the rest are counted. Topics whose words were not found are named;
 the popup says that it could not find a sentence, not that there is none. The rules never say that a site is safe or
 recommend a choice.
 
+### `src/policy-cookies.ts` — place cookie names in a policy
+This popup-only module is pure: cookie names and page text blocks go in, and
+one match for each name comes out. A whole name must have the same capitals and
+no letter, digit or `_` joined to it, also not with signs such as `--` or `+`
+between them. With only a sign beside it, such as a footnote star, the result is
+"We cannot tell". A placeholder form can only match a longer name when its part
+before the placeholder has at least four characters, and words in brackets must
+say that they stand for something, such as `<container id>`. A name without `_`
+that is short, a known brand or an ordinary word counts as named only when it is
+all the text of a row's first cell; elsewhere the result is "We cannot tell".
+
+A quote comes from the same table row first, then a heading with the paragraph
+below it, or one sentence. A heading inside a table takes no text from outside its
+row. A long piece is cut around the name and says so. A missing name is
+reported only as "Name not found". The module says where a name is, not what the
+cookie does or that the site hides something.
+
+The page is compared only when `explainPolicy()` accepts it as an English
+privacy or cookie policy.
+
 ### `src/ai.ts` — disabled AI assist stub
 For cookies that land in `unknown`, this is a **stub**: `callModel()` returns
 `null`, so the extension works offline and the UI keeps the cautious
@@ -475,6 +507,8 @@ What you see when you click the toolbar icon.
    known only after a good state read. A failed first read stays unknown and
    disabled; a failed later tab, store or state read leaves a known box at its
    saved value. A private or non-web page makes the box unknown.
+   `shownNames` keeps only the names of cookies still in this list, never
+   their values. Deleted cookies are not compared.
 4. `enrichUnknown()` — hand any `unknown` cookies to the AI placeholder (no-op
    today).
 5. `render()` — one section per present category with a count, blurb, each
@@ -513,7 +547,11 @@ not English or does not look like a privacy or cookie policy. The popup also
 says that “sounds like” is a guess and that this is not legal advice.
 Empty, hidden-only and too-long pages receive their own text. All page text is
 inserted with `textContent`; the result is cleared when the popup can no longer
-show the page.
+show the page. For an accepted policy, a "This site's cookies" section groups
+the listed names as "Named here", "Maybe meant here", "We cannot tell" and
+"Name not found", with a quote from the page. Cookies already deleted are not
+compared. When the listed names change, the comparison goes away and the popup
+asks for a new click; it does not read the page again by itself.
 
 Link results show each visible name, the full address and one **Open** button.
 The English-only limit is said when no links are found. The popup also says

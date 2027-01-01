@@ -27,6 +27,9 @@ function h(tag, options = {}, ...children) {
       clip: "auto",
       color: "rgb(0, 0, 0)",
       fontSize: "16px",
+      webkitTextFillColor: "rgb(0, 0, 0)",
+      overflowX: "visible",
+      overflowY: "visible",
       ...style,
     },
     before: {},
@@ -40,9 +43,10 @@ function h(tag, options = {}, ...children) {
     checkVisibility() {
       return this.seen && this.computed.display !== "none" && this.computed.visibility === "visible" && parseFloat(this.computed.opacity) > 0;
     },
-    rect: { width: 80, height: 20 },
+    rect: tag === "img" || tag === "svg" ? { width: 16, height: 16 } : { width: 80, height: 20 },
     getBoundingClientRect() {
-      return this.rect;
+      const { left = 0, top = 0, width, height } = this.rect;
+      return { left, top, width, height, right: left + width, bottom: top + height };
     },
     assignedNodes: () => [],
     contains(other) {
@@ -59,7 +63,9 @@ function h(tag, options = {}, ...children) {
     Object.assign(el, { href, protocol, username, password });
   }
   for (const child of children) {
-    el.childNodes.push(typeof child === "string" ? { nodeType: 3, textContent: child } : child);
+    const node = typeof child === "string" ? { nodeType: 3, textContent: child } : child;
+    node.parentElement = el;
+    el.childNodes.push(node);
   }
   return el;
 }
@@ -71,6 +77,13 @@ function load(body, { url = URL_, incognito = false, top = true, title = " Priva
     title,
     URL: url,
     documentElement: { lang },
+    createRange() {
+      let node;
+      return {
+        selectNodeContents: (next) => { node = next; },
+        getClientRects: () => [{ left: 5, right: 60, top: 2, bottom: 18, ...node.parentElement.textRect }],
+      };
+    },
   };
   const context = {
     document,
@@ -85,6 +98,8 @@ function load(body, { url = URL_, incognito = false, top = true, title = " Priva
     },
   };
   context.window = context;
+  context.scrollX = 0;
+  context.scrollY = 0;
   context.top = top ? context : {};
   vm.createContext(context);
   vm.runInContext(SRC, context);
@@ -115,8 +130,8 @@ test("step 8a blocks keep their kind and order, and no text appears twice", () =
       { kind: "item", text: "First link" },
       { kind: "item", text: "Nested", level: 2 },
       { kind: "item", text: "Second" },
-      { kind: "cell", text: "Name" },
-      { kind: "cell", text: "_ga" },
+      { kind: "cell", text: "Name", row: 1, first: true },
+      { kind: "cell", text: "_ga", row: 1 },
       { kind: "heading", text: "Contact" },
       { kind: "paragraph", text: "One two" },
     ]
@@ -355,4 +370,71 @@ test("step 8c only our popup gets the links, for this page, in the top frame", (
   assert.equal(load(body)(message, { id: "other", url: POPUP }), undefined);
   assert.equal(load(body, { top: false })(message), undefined);
   assert.equal(load(body, { incognito: true })(message), undefined);
+});
+
+test("step 8d the texts of a table row have the same number", () => {
+  const cell = (...children) => h("td", {}, ...children);
+  const rows = (...children) => texts(...children).map(({ text, row }) => [text, row]);
+  assert.deepEqual(
+    rows(
+      h("table", {}, h("tr", {}, cell("A"), cell(h("p", {}, "B"), h("ul", {}, h("li", {}, "C")))), h("tr", {}, cell("D"))),
+      h("p", {}, "Between"),
+      h("table", {}, h("tr", {}, cell("E")))
+    ),
+    [["A", 1], ["B", 1], ["C", 1], ["D", 2], ["Between", undefined], ["E", 3]]
+  );
+  const inner = h("table", {}, h("tr", {}, cell("Inner")));
+  assert.deepEqual(rows(h("table", {}, h("tr", {}, cell("A"), cell(inner), cell("B")))), [["A", 1], ["Inner", 2], ["B", 1]]);
+});
+
+test("step 8d review only the whole text of a row's first cell is marked", () => {
+  const td = (options, ...children) => h("td", options, ...children);
+  const firsts = (...rows) => texts(h("table", {}, ...rows.map((cells) => h("tr", {}, ...cells)))).filter((block) => block.first).map(({ text }) => text);
+  assert.deepEqual(firsts([td({}, "a"), td({}, "b")], [h("th", {}, h("h3", {}, "c")), td({}, "d")]), ["a", "c"]);
+  assert.deepEqual(firsts([td({}), td({}, "session")]), [], "an empty first cell");
+  assert.deepEqual(firsts([td({ style: { display: "none" } }, "x"), td({}, "session")]), [], "a hidden first cell");
+  assert.deepEqual(firsts([td({}, h("ul", {}, h("li", {}, "theme"), h("li", {}, "settings")))]), [], "a list");
+  assert.deepEqual(firsts([td({}, h("input"), "login")]), [], "a field beside it");
+  assert.deepEqual(firsts([td({ colspan: "3" }, "Session")]), [], "a title over the table");
+  assert.deepEqual(firsts([td({}, "a")], [td({ rowspan: "2" }, "b"), td({}, "x")], [td({}, "login")], [td({}, "c")]), ["a"], "a cell that reaches down");
+  const inner = h("table", {}, h("tr", {}, td({}, "in")));
+  assert.deepEqual(firsts([td({}, "_alpha"), td({}, inner, "cart"), td({}, "x")], [td({}, "z")]), ["_alpha", "in", "z"]);
+  assert.deepEqual(firsts([td({}, "a"), td({}, h("table"), "x"), td({}, "cart")]), ["a"], "an empty table in a cell");
+});
+
+test("step 8d review a wide picture in a sentence leaves a gap, an icon does not", () => {
+  const read = (tag, rect) => {
+    const picture = h(tag, { alt: "" });
+    if (rect) picture.rect = rect;
+    return texts(h("p", {}, "We ", picture, " sell your data."))[0].text;
+  };
+  for (const tag of ["img", "svg"]) {
+    assert.equal(read(tag), "We sell your data.");
+    assert.equal(read(tag, { width: 70, height: 22 }), "We […] sell your data.");
+  }
+});
+
+test("step 8d review a link is listed only when its whole name can be read", () => {
+  const listed = (link, wrap = (one) => one) => load(h("body", {}, wrap(link)))({ type: "find-privacy-pages", url: URL_ }).links.length;
+  const link = (...children) => h("a", { href: "/p" }, ...(children.length ? children : ["Privacy"]));
+  const added = h("span", { style: { display: "block" } });
+  added.before = { content: '"Delete account "' };
+  assert.equal(listed(link()), 1);
+  assert.equal(listed(link(added, "Privacy")), 0, "words of the style sheet in their own block");
+  assert.equal(listed(link(h("p", {}, h("img", { alt: "Delete account" })), "Privacy")), 0, "a picture in its own block");
+  assert.equal(listed(link(h("span", { style: { color: "rgba(0, 0, 0, 0)" } }, "Privacy"))), 0, "a clear part");
+  assert.equal(listed(link(h("span", { style: { webkitTextFillColor: "transparent" } }, "Privacy"))), 0, "no fill");
+  assert.equal(listed(link(h("span", { style: { fontSize: "2px" } }, "Privacy"))), 0, "tiny letters");
+  const at = (rect, link_ = link()) => Object.assign(link_, { textRect: rect });
+  assert.equal(listed(at({ left: -5000, right: -4900 })), 0, "left of the page");
+  const box = (style, rect) => (one) => Object.assign(h("div", { style }, one), { rect });
+  const wide = { width: 500, height: 100 };
+  const cuts = { overflowX: "hidden", overflowY: "hidden" };
+  assert.equal(listed(link(), box({ clipPath: "inset(100%)" }, wide)), 0, "a cut shape around it");
+  assert.equal(listed(link(), box(cuts, wide)), 1);
+  assert.equal(listed(link(), box(cuts, { width: 4, height: 20 })), 0, "a narrow box");
+  assert.equal(listed(link(), box(cuts, { width: 500, height: 0 })), 0, "a closed menu");
+  const scrolls = box({ overflowX: "hidden", overflowY: "auto" }, wide);
+  assert.equal(listed(at({ top: 900, bottom: 920 }), scrolls), 1, "further down in a part that scrolls");
+  assert.equal(listed(at({ top: 900, bottom: 920 }), (one) => box(cuts, wide)(scrolls(one))), 1, "a page inside a fixed frame");
 });

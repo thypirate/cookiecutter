@@ -480,20 +480,52 @@
   // A picture can show any words. We cannot read it.
   const PICTURE_TAGS = new Set(["img", "picture", "image", "canvas", "video", "object", "embed", "iframe"]);
 
+  function partStyleOf(el: PageElement, part: string): CSSStyleDeclaration | null {
+    try {
+      return getComputedStyle(el, part);
+    } catch {
+      return null;
+    }
+  }
+
   function hasPicture(el: PageElement): boolean {
-    return PICTURE_TAGS.has(tagOf(el)) || /url\(/i.test(computedStyleOf(el)?.backgroundImage || "");
+    if (PICTURE_TAGS.has(tagOf(el)) || /url\(/i.test(computedStyleOf(el)?.backgroundImage || "")) return true;
+    return ["::before", "::after"].some((part) => {
+      const style = partStyleOf(el, part);
+      return /url\(/i.test(`${style?.content || ""} ${style?.content === "none" ? "" : style?.backgroundImage || ""}`);
+    });
+  }
+
+  const NO_COLOR = /^(?:transparent|rgba\(.*,\s*0\))$/;
+  const MIN_FONT = 6;
+
+  // Every piece of the label must lie inside the button, and inside each part
+  // of the button that cuts off what does not fit.
+  function isTextCut(el: PageElement): boolean {
+    const visit = (node: Node, boxes: DOMRect[]): boolean => {
+      if (node.nodeType === 3) {
+        if (!(node.textContent || "").trim()) return false;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        return [...range.getClientRects()].some(({ left, right, top, bottom }) => {
+          const middle = (top + bottom) / 2;
+          return boxes.some((box) => left < box.left - 2 || right > box.right + 2 || middle < box.top || middle > box.bottom);
+        });
+      }
+      if (!isElement(node)) return false;
+      const cuts = node === el || !/^(?:visible)?$/.test(computedStyleOf(node)?.overflow || "");
+      const inside = cuts ? [...boxes, node.getBoundingClientRect()] : boxes;
+      return [...node.childNodes].some((child) => visit(child, inside));
+    };
+    return visit(el, []);
   }
 
   // Words that the style sheet adds, or a label that is there but not seen.
   function hasUnseenLabel(el: PageElement): boolean {
     for (const part of ["::before", "::after"]) {
-      try {
-        if (/\p{L}/u.test(getComputedStyle(el, part).content.replace(/^(?:none|normal)$/, ""))) return true;
-      } catch {
-        // No such part: nothing is added.
-      }
+      if (/\p{L}/u.test((partStyleOf(el, part)?.content || "").replace(/^(?:none|normal)$|url\([^)]*\)/g, ""))) return true;
     }
-    if (!(el.textContent || "").trim()) return false;
+    if (!visibleTextOf(el).trim() && !(el.textContent || "").trim()) return false;
     const style = computedStyleOf(el);
     if (!style) return false;
     const { width, height } = el.getBoundingClientRect();
@@ -502,16 +534,18 @@
       height < 2 ||
       !/^(?:none)?$/.test(style.clipPath || "") ||
       !/^(?:auto)?$/.test(style.clip || "") ||
-      parseFloat(style.opacity) === 0 ||
-      parseFloat(style.fontSize) === 0 ||
-      /^(?:transparent|rgba\(.*,\s*0\))$/.test(style.color || "")
+      parseFloat(style.opacity) < 0.3 ||
+      parseFloat(style.fontSize) < MIN_FONT ||
+      Math.abs(parseFloat(style.textIndent)) > 40 ||
+      NO_COLOR.test(style.color || "") ||
+      NO_COLOR.test(style.webkitTextFillColor || "")
     );
   }
 
   // A part of the button may say something else than its text. A label kept
   // elsewhere, in a slot or in a shadow root counts as different: we cannot be sure.
   function hasOtherLabel(el: PageElement, norm: string): boolean {
-    if (hasUnseenLabel(el) || hasPicture(el)) return true;
+    if (hasUnseenLabel(el) || hasPicture(el) || isTextCut(el)) return true;
     const box = el.getBoundingClientRect();
     for (const child of safeQueryAll(el, "*")) {
       if (hasPicture(child)) return true;
@@ -702,10 +736,14 @@
     /^(?:(?:strictly|always|and|or|&) ?|(?:necessary|essential|required|active|functional|functionality|preferences?|settings|analytics?|analytical|statistics?|statistical|performance|measurement|marketing|advertising|ads|targeting|tracking|personali[sz]ation|social media|unclassified|optional)\b ?)+$/;
 
   // A sentence after "we use cookies" must be one that cookie banners have.
+  // "Data", "site" or "device" alone fit any dialog, so they do not count.
   const BANNER_WORDS =
-    /privacy|consent|\btrack|personal|\bdata\b|partner|vendor|third.part|advert|\bads\b|analy|statisti|marketing|preference|setting|\bchoices?\b|\bchoose\b|experience|website|\bsite\b|traffic|brows|device|polic|learn more|read more|more info|find out|any ?time|necessary|essential|function|technolog|\bcontent\b|improve|measur|visit|text files|can (?:always )?change|withdraw/;
+    /privacy|consent|\btrack|personal|partner|vendor|third.part|advert|\bads\b|analy|statisti|marketing|preference|setting|\bchoices?\b|\bchoose\b|experience|traffic|brows|polic|learn more|read more|more info|find out|any ?time|necessary|essential|function|technolog|improve|measur|text files|can (?:always )?change|withdraw/;
   const OTHER_SUBJECT =
-    /\b(?:pending|invit\w*|friends?|bookings?|reservations?|payments?|invoices?|orders|members?|meetings?|requests?|messages?|teams?|subscriptions?|newsletters?|accounts?|purchases?|deliver\w*|comments?|followers?|calls?)\b/;
+    /\b(?:payments?|orders|messages?|subscriptions?|newsletters?|accounts?|purchases?|deliver\w*|comments?|calls?|passwords?|edits?|photos?|documents?)\b/;
+  // A dialog about these is never a cookie banner, also not in a sentence with "cookies".
+  const OTHER_DECISION =
+    /\b(?:pending|invit(?:e|es|ed|ation|ations)|friends?|bookings?|reservations?|invoices?|members?|meetings?|requests?|teams?|followers?)\b/;
 
   function asksForSomethingElse(text: string): boolean {
     for (const [, noun] of text.matchAll(ANSWERS)) if (!ANSWERED.test(noun ?? "")) return true;
@@ -733,7 +771,7 @@
       for (const sentence of block.text.match(/[^.!?\n:;|–—]+[.!?\n:;|–—]*/g) || []) {
         const text = normalizeText(sentence);
         if (!/\p{L}/u.test(text)) continue;
-        if (asksForSomethingElse(text)) return false;
+        if (asksForSomethingElse(text) || OTHER_DECISION.test(text)) return false;
         if (hasPhrase(text, "we use cookies")) found = true;
         else if (COOKIE_TOPIC.test(text)) continue;
         else if (!found || text.includes("?") || !BANNER_WORDS.test(text) || OTHER_SUBJECT.test(text)) return false;
@@ -809,6 +847,7 @@
       return hasAcceptChoice(boundary.el, candidate);
     }
     const copy = normalizeText(blocks.map((block) => block.text).join(" "));
+    if (OTHER_DECISION.test(copy)) return false;
     return (
       hasPhrase(copy, "we use cookies") ||
       hasPhrase(copy, "cookie preferences") ||
@@ -827,7 +866,12 @@
           if (other.id === vendor.id) continue;
           if (matchesAny(node, other.containers)) return false;
         }
-        if (matchesAny(node, vendor.containers)) paired = true;
+        if (matchesAny(node, vendor.containers)) {
+          // A page may use a vendor's names for a dialog about something else.
+          if (subtreeMatches(node, (part) => isHeading(part) && OTHER_DECISION.test(normalizeText(shownText(part))))) return false;
+          if (OTHER_DECISION.test(normalizeText(attr(node, "aria-label")))) return false;
+          paired = true;
+        }
       }
       node = parentOf(node);
     }
@@ -1018,11 +1062,22 @@
     return computedStyleOf(el)?.position === "sticky";
   }
 
+  // The text that stays in the page when the floating parts are left out.
+  function textBelowLayers(node: DomNode): string {
+    if (node.nodeType === 3) return node.textContent || "";
+    if (node.nodeType === 1) {
+      const el = node as PageElement;
+      if (SKIP_COPY_TAGS.has(tagOf(el)) || isHiddenByStyle(el) || isFloating(el)) return "";
+    }
+    let text = "";
+    for (const child of node.shadowRoot ? node.shadowRoot.childNodes : shownChildrenOf(node)) text += textBelowLayers(child);
+    return text;
+  }
+
   // A banner floats above the page or has a button to answer or close it.
-  // Text of the page does neither.
+  // Text of the page does neither. One floating button in it does not count.
   function looksLikeLayer(el: PageElement): boolean {
-    if (subtreeMatches(el, (node) => isFloating(node) || isAnswerButton(node))) return true;
-    return isInLayer(el);
+    return isInLayer(el) || hasAnswerButton(el) || !textBelowLayers(el).trim();
   }
 
   function hasAnswerButton(el: PageElement): boolean {
@@ -1046,6 +1101,7 @@
       (tag === "input" && /^(?:button|submit)$/i.test(attr(el, "type") || ""));
     if (!isButton || !isVisibleInTree(el, false)) return false;
     const label = normalizeText(visibleTextOf(el)) || normalizeText(attr(el, "aria-label") || attr(el, "title"));
+    if (/\b(?:terms|view|read|show)\b/.test(label)) return false;
     return VENDOR_REJECT_LABELS.has(label) || ACCEPT_VETO.test(label) || CLOSE_LABEL.test(label);
   }
 
@@ -1059,13 +1115,13 @@
   function looksLikePageText(el: PageElement): boolean {
     const text = shownText(el).replace(/\s+/g, " ").trim();
     if (POLICY_UPDATE.test(text)) return true;
-    // A policy text may use a banner's name. Without an answer button we leave it.
-    if (hasPolicyHeading(el) && !hasAnswerButton(el)) return true;
+    // A policy text may use a banner's name. In the page we always leave it, and
+    // above the page if it has no answer button.
+    if (hasPolicyHeading(el) && (!hasAnswerButton(el) || (!isInLayer(el) && textBelowLayers(el).trim()))) return true;
     if (text && !looksLikeLayer(el)) return true;
     if (matchesAny(el, HIDE_SELECTORS)) return false;
     if (text.length > LONG_TEXT) return true;
     if (!text) return false;
-    if (!isInLayer(el) && hasPolicyHeading(el)) return true;
     if (COOKIE_WORD.test(text)) return false;
     return !CONSENT_NAME.test(`${attr(el, "id") || ""} ${attr(el, "class") || ""}`);
   }
