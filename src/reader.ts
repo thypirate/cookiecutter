@@ -1,4 +1,5 @@
-// Reads the visible text of the open page, only when the popup asks for it.
+// Reads the visible text of the open page, or finds its links to privacy pages,
+// only when the popup asks for it.
 // Runs in the top frame only. Answers with text: it never changes the page,
 // saves nothing and sends nothing anywhere else.
 //
@@ -13,6 +14,7 @@
     hidden: number;
     nodes: number;
     gaps: boolean;
+    root: Element;
     lists: number;
   };
 
@@ -24,13 +26,17 @@
   const MIN_CHARS = 200;
   const HIDDEN_CHARS = 500;
   const MAX_TITLE = 300;
+  const MAX_LINKS = 10;
+  const MAX_LABEL = 80;
+  const MAX_ADDRESS = 2000;
   // Stands for something shown inside the text that we cannot read.
   const GAP = "[…]";
 
-  // Never text of the page itself. The popup says that these are left out.
+  // Never shown as text.
+  const CODE_TAGS = new Set(["script", "style", "noscript", "template", "datalist"]);
+  // Not text of the page itself. The popup says that these are left out.
   const SKIP_TAGS = new Set([
-    "script", "style", "noscript", "template", "nav", "iframe", "frame", "object", "embed",
-    "canvas", "video", "audio", "dialog", "datalist",
+    "nav", "iframe", "frame", "object", "embed", "canvas", "video", "audio", "dialog",
   ]);
   const SKIP_ROLES = new Set(["navigation", "search", "dialog", "alertdialog", "menu", "menubar"]);
   const FIELD_TAGS = new Set(["input", "select", "textarea", "meter", "progress"]);
@@ -75,6 +81,7 @@
     const text = walk.text.replace(/\s+/g, " ").trim();
     walk.text = "";
     if (!text.split(GAP).join("").trim()) return;
+    if (text.includes(GAP)) walk.gaps = true;
     walk.chars += text.length;
     if (walk.chars > MAX_CHARS) throw new TooLong();
     const nested = kind === "item" && walk.lists > 1;
@@ -83,13 +90,12 @@
 
   function addGap(walk: Walk): void {
     walk.text += ` ${GAP} `;
-    walk.gaps = true;
   }
 
   // Words in a picture, or words that the style sheet adds.
   function hasPictureWords(el: Element): boolean {
-    const words = el.localName === "svg" ? el.querySelector("text")?.textContent : el.getAttribute("alt");
-    return /\p{L}/u.test(words || "");
+    if (el.localName === "img") return /\p{L}/u.test(el.getAttribute("alt") || "");
+    return Array.from(el.querySelectorAll("text, foreignObject")).some((part) => /\p{L}/u.test(part.textContent || ""));
   }
 
   function addsWords(el: Element, part: "::before" | "::after"): boolean {
@@ -101,15 +107,19 @@
     if (depth > MAX_DEPTH) throw new TooLong();
     const tag = el.localName;
     const picture = tag === "svg" || tag === "img";
-    if (SKIP_TAGS.has(tag) || SKIP_ROLES.has(roleOf(el))) return;
-    if (el.getAttribute("aria-modal") === "true") return;
+    if (CODE_TAGS.has(tag)) return;
 
     const style = getComputedStyle(el);
-    if (style.position === "fixed") return;
     const none = hidden || style.display === "none" || parseFloat(style.opacity) === 0;
     const shown = !none && style.visibility === "visible";
-    if (picture) {
-      if (shown && hasPictureWords(el)) addGap(walk);
+    const skipped =
+      SKIP_TAGS.has(tag) ||
+      SKIP_ROLES.has(roleOf(el)) ||
+      el.getAttribute("aria-modal") === "true" ||
+      (style.position === "fixed" && el !== walk.root);
+    if (skipped || picture) {
+      // Inside a sentence it may hold a "not". Alone it is dropped again.
+      if (shown && (skipped || hasPictureWords(el))) addGap(walk);
       return;
     }
     if (isField(el)) {
@@ -154,10 +164,9 @@
     if (isList) walk.lists--;
   }
 
-  // The whole page, not only its main part: a policy may have text beside it.
-  function readPage(): Walk {
-    const walk: Walk = { blocks: [], text: "", chars: 0, hidden: 0, nodes: 0, gaps: false, lists: 0 };
-    visit(walk, document.body, "paragraph", false, 0);
+  function readText(el: Element): Walk {
+    const walk: Walk = { blocks: [], text: "", chars: 0, hidden: 0, nodes: 0, gaps: false, lists: 0, root: el };
+    visit(walk, el, "paragraph", false, 0);
     endBlock(walk, "paragraph");
     return walk;
   }
@@ -170,7 +179,8 @@
   function answer(url: string): PageReading {
     if (!document.body) return { ok: false, reason: "empty" };
     try {
-      const walk = readPage();
+      // The whole page, not only its main part: a policy may have text beside it.
+      const walk = readText(document.body);
       const hiddenText = walk.hidden >= HIDDEN_CHARS;
       if (walk.chars < MIN_CHARS) return { ok: false, reason: hiddenText ? "hidden" : "empty" };
       return {
@@ -188,6 +198,82 @@
     }
   }
 
+  // The visible name of a link decides, never its address. English only.
+  const TOPIC = "(?:privacy|cookies?|data (?:protection|privacy))";
+  const PAGE = "(?:policy|policies|notices?|statements?|settings|preferences|choices|options|cent(?:er|re)|information|rights)";
+  const PAGE_LABELS = [
+    `(?:(?:read|see|view|open|manage|our|your|the|full|website|site|online|consumer) ){0,4}${TOPIC}(?:(?: and | & |/| )${TOPIC})*(?: ${PAGE})*(?:(?: and | & )(?:terms|legal)(?: of (?:use|service))?)?`,
+    `(?:terms|legal)(?: of (?:use|service))?(?: and | & )${TOPIC}(?: ${PAGE})?`,
+    // With the name of the site: "Acme Shop Privacy Policy".
+    `(?!(?:not?|without|fake) )(?:[\\p{L}\\d.'-]+ ){1,2}${TOPIC} (?:policy|notice|statement)`,
+    "how (?:we|[\\p{L}\\d.-]+) uses? cookies",
+    "do not (?:sell|share)(?: or (?:sell|share))? (?:my|your) (?:personal )?(?:information|info|data)",
+  ].map((label) => new RegExp(`^(?:${label})$`, "u"));
+
+  function isPageLabel(label: string): boolean {
+    const name = label.toLowerCase().replace(/’/g, "'").replace(/[\s.:>›»→*]+$/, "");
+    return label.length <= MAX_LABEL && PAGE_LABELS.some((pattern) => pattern.test(name));
+  }
+
+  // Empty when a part of the name cannot be read: then we do not know it.
+  function labelOf(link: Element): string {
+    const text = readText(link).blocks.map((block) => block.text).join(" ");
+    return text.includes(GAP) ? "" : text;
+  }
+
+  function isSeen(link: HTMLAnchorElement): boolean {
+    if (!link.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const { width, height } = link.getBoundingClientRect();
+    const { clipPath, clip, color, fontSize } = getComputedStyle(link);
+    return (
+      width >= 2 && height >= 2 && clipPath === "none" && clip === "auto" &&
+      parseFloat(fontSize) > 0 && !/^(?:transparent|rgba\(.*,\s*0\))$/.test(color)
+    );
+  }
+
+  // Only a normal web page, and not a place on this same page.
+  function addressOf(link: HTMLAnchorElement): string | null {
+    const address: unknown = link.href;
+    // A link inside a drawing has no plain address.
+    if (typeof address !== "string" || address.length > MAX_ADDRESS) return null;
+    if (!/^https?:$/.test(link.protocol) || link.username || link.password) return null;
+    return address.split("#")[0] === document.URL.split("#")[0] ? null : address;
+  }
+
+  // Menus and banners count too: that is where these links often are.
+  function findLinks(): Omit<PrivacyLinks, "url"> {
+    const links = new Map<string, PageLink>();
+    let nodes = 0;
+    const look = (el: Element, depth: number): void => {
+      if (depth > MAX_DEPTH) throw new TooLong();
+      const style = getComputedStyle(el);
+      if (style.display === "none" || parseFloat(style.opacity) === 0) return;
+      if (el.localName === "a") {
+        const link = el as HTMLAnchorElement;
+        const address = addressOf(link);
+        const label = address && isSeen(link) ? labelOf(link) : "";
+        if (address && !links.has(address) && isPageLabel(label)) {
+          if (links.size === MAX_LINKS) throw new TooLong();
+          links.set(address, { label, address });
+        }
+        return;
+      }
+      if (style.contentVisibility === "hidden") return;
+      for (const child of shownChildren(el)) {
+        if (++nodes > MAX_NODES) throw new TooLong();
+        if (child.nodeType === 1) look(child as Element, depth + 1);
+      }
+    };
+    let more = false;
+    try {
+      if (document.body) look(document.body, 0);
+    } catch (error) {
+      if (!(error instanceof TooLong)) throw error;
+      more = true;
+    }
+    return { links: [...links.values()], more };
+  }
+
   function isOurPopup(sender: chrome.runtime.MessageSender): boolean {
     if (sender.id !== api.runtime.id || typeof sender.url !== "string") return false;
     return sender.url.split(/[?#]/)[0] === api.runtime.getURL("src/popup.html");
@@ -198,8 +284,8 @@
     if (api.extension.inIncognitoContext !== false) return;
     if (!message || typeof message !== "object") return;
     const { type, url } = message as UnknownRecord;
-    if (type !== "read-page" || typeof url !== "string") return;
-    if (url !== document.URL || !/^https?:/.test(url)) return;
-    sendResponse(answer(url));
+    if (url !== document.URL || !/^https?:/.test(document.URL)) return;
+    if (type === "read-page") sendResponse(answer(document.URL));
+    if (type === "find-privacy-pages") sendResponse({ url: document.URL, ...findLinks() } satisfies PrivacyLinks);
   });
 })();

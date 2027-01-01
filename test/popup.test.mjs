@@ -231,6 +231,8 @@ async function loadPopup({
   elements["read-page"] = Object.assign(makeNode("button"), { disabled: true });
   elements.reading = makeNode("div");
   elements["read-page"]._root = true;
+  elements["find-pages"] = Object.assign(makeNode("button"), { disabled: true });
+  elements["find-pages"]._root = true;
   elements.reading._root = true;
   elements.header._root = true;
   elements.content._root = true;
@@ -3187,7 +3189,7 @@ async function loadReader(reply, options = {}) {
 }
 const ABOUT = "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. Open a topic to read the sentences. Nothing was saved or sent.";
 const LEGAL = "The rules can miss or misread things. This is not legal advice.";
-const NOT_FOUND = "We looked for common words about these and found none. The page may use other words, or say it in a menu, pop-up or picture.";
+const NOT_FOUND = "We could not find a sentence about these. The page may still say something, in other words or in a menu, pop-up or picture.";
 const readingText = (elements) => walk(elements.reading).map((node) => node.textContent).filter(Boolean);
 
 test("step 8a nothing is read before the click, then one exact message is sent", async () => {
@@ -3379,4 +3381,106 @@ test("step 8b parts of a quote are marked, more sentences are counted, other top
     "Children often get extra protection.", "Children can visit room one.", "Children can visit room two.", "Children can visit room three.", "And 2 more on the page.",
   ]);
   assert.ok(!text.some((one) => /^(?:Sounds|Look|Partly).*(?:children|consent)/.test(one)), "no sound in the short part");
+});
+
+// ── Step 8c: find the privacy pages ──────────────────────────────
+const LINKS = {
+  url: PAGE_URL,
+  more: false,
+  links: [
+    { label: "Privacy <b>policy</b>", address: "https://www.example.com/privacy?a=<i>" },
+    { label: "Cookies", address: "https://other.example/cookies" },
+  ],
+};
+const LINKS_TEXT = "These links look like privacy or cookie pages. Open one, then press “Explain this page” there. Opening it is like clicking the link.";
+const MORE_LINKS = "There may be more such links on this page.";
+const NO_LINKS = "We could not find a link to another privacy or cookie page here. We only know English link names for now. Look at the bottom of the page or in its menu.";
+const CHANGED = "The page changed. Open The Platter again.";
+
+async function loadLinks(reply = LINKS, create = async () => ({})) {
+  const { elements, sent } = await loadReader(reply);
+  const opened = [];
+  globalThis.chrome.tabs.create = async (...args) => {
+    opened.push(args);
+    return create();
+  };
+  return { elements, sent, opened, open: () => byTag(elements.reading, "button") };
+}
+
+test("step 8c links are asked for on a click, shown as text, and opened once", async () => {
+  const { elements, sent, opened, open } = await loadLinks();
+  assert.deepEqual(sent, []);
+  const writes = mock.setCalls.length;
+  await click(elements["find-pages"]);
+  assert.deepEqual(sent, [[1, { type: "find-privacy-pages", url: PAGE_URL }, { frameId: 0 }]]);
+  assert.deepEqual(readingText(elements), [
+    LINKS_TEXT, "Privacy <b>policy</b>", "https://www.example.com/privacy?a=<i>", "Open", "Cookies", "https://other.example/cookies", "Open",
+  ]);
+  assert.deepEqual(open().map((button) => button.getAttribute("aria-label")), ["Open Privacy <b>policy</b>", "Open Cookies"]);
+  assert.deepEqual(opened, [], "nothing opens by itself");
+  await click(open()[1]);
+  assert.deepEqual(opened, [[{ url: "https://other.example/cookies" }]]);
+  await click(open()[1], 2);
+  assert.equal(opened.length, 1, "a double click opens once");
+  assert.equal(mock.setCalls.length, writes, "nothing saved");
+});
+
+test("step 8c a page without such links, or with more, says so", async () => {
+  for (const [reply, text] of [
+    [{ url: PAGE_URL, links: [], more: false }, [NO_LINKS]],
+    [{ url: PAGE_URL, links: [], more: true }, [`${NO_LINKS} This page is so big that we only searched a part of it.`]],
+    [{ url: PAGE_URL, links: [{ label: "Privacy", address: "javascript:alert(1)" }], more: false }, [NO_LINKS]],
+    [{ ...LINKS, url: PAGE_URL + "x" }, [CHANGED]],
+    [undefined, ["Could not read this page. Reload it and try again."]],
+  ]) {
+    const { elements } = await loadLinks(() => reply);
+    await click(elements["find-pages"]);
+    assert.deepEqual(readingText(elements), text);
+  }
+  const { elements } = await loadLinks({ ...LINKS, more: true });
+  await click(elements["find-pages"]);
+  assert.equal(readingText(elements).at(-1), MORE_LINKS);
+});
+
+test("step 8c a link of a page that is gone does not open", async () => {
+  const changes = [
+    () => mock.tabUpdated(1, { status: "loading" }),
+    () => { mock.tabsQuery = async () => [{ id: 1, url: PAGE_URL + "/other", incognito: false, active: true }]; },
+    () => { mock.tabsQuery = async () => [{ id: 1, url: PAGE_URL, incognito: true, active: true }]; },
+  ];
+  for (const change of changes) {
+    const { elements, opened, open } = await loadLinks();
+    await click(elements["find-pages"]);
+    const [button] = open();
+    change();
+    await click(button);
+    assert.deepEqual(opened, []);
+    assert.deepEqual(readingText(elements), [CHANGED]);
+  }
+  const { elements, opened, open } = await loadLinks();
+  await click(elements["find-pages"]);
+  const held = deferred();
+  mock.tabsQuery = () => held.promise;
+  const running = startClick(open()[0]);
+  await settle();
+  mock.tabUpdated(1, { status: "loading" });
+  held.resolve([{ id: 1, url: PAGE_URL, incognito: false, active: true }]);
+  await within(running, "open");
+  assert.deepEqual(opened, [], "a reload while it was checked");
+  assert.deepEqual(readingText(elements), [CHANGED]);
+});
+
+test("step 8c a failed open is said, and the buttons wait for a running action", async () => {
+  const held = deferred();
+  const { elements, opened, open } = await loadLinks(LINKS, () => held.promise);
+  await click(elements["find-pages"]);
+  const running = startClick(open()[0]);
+  await settle();
+  const off = [...open(), elements["find-pages"], elements["read-page"]].map((button) => button.disabled);
+  held.reject(new Error("no tab"));
+  await within(running, "open");
+  assert.deepEqual(off, [true, true, true, true]);
+  assert.equal(opened.length, 1);
+  assert.equal(elements.status.textContent, "Could not open this page.");
+  assert.ok(open().every((button) => !button.disabled));
 });

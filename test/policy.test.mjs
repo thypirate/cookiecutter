@@ -123,6 +123,30 @@ const CASES = [
   ["sell", "unclear", P("It is not true that:"), I("we do this:"), N(2, "We sell your data.")],
   ["sell", "unclear", P("This is wrong:"), N(1, "one:"), N(2, "two:"), N(3, "three:"), N(4, "four:"), N(5, "five:"), N(6, "We sell your data.")],
   ["ai", "unclear", "We do not use AI to read your data."],
+  // From Codex's review of step 8c: the right amount, purpose and object.
+  ["sell", "maybe", "Only in California:", I("We sell your personal data.")],
+  ["sell", "unclear", "We do not sell your data to brokers and we sell your personal data."],
+  ["sell", "unclear", "We do not sell your data. However, we never do these things:", I("We sell your personal data.")],
+  ["sell", "unclear", "We do not sell all your personal data."],
+  ["sell", "unclear", "We do not sell your data. However, we sell your personal data to advertisers."],
+  ["sell", "no", "We do not sell any of your personal data."],
+  ["ads", "unclear", "We use filters to remove ads."],
+  ["ads", "unclear", "We use […] to show ads."],
+  ["ads", "unclear", "We use weather reports to show ads."],
+  ["ads", "yes", "We use your browsing history to show you relevant ads."],
+  ["ads", "yes", "We show ads."],
+  ["cookies", "unclear", "We use a tool to delete cookies."],
+  ["cookies", "unclear", "We use tools to count cookies."],
+  ["ads", "unclear", "We use your settings for removing ads."],
+  ["sell", "unclear", "We do not sell your data for money and we sell your personal data to advertisers."],
+  ["cookies", "unclear", "We use a cookie policy."],
+  ["cookies", "yes", "We use necessary and functional cookies."],
+  ["collect", "unclear", "We collect data about rainfall."],
+  ["collect", "yes", "We collect information about you."],
+  ["ai", "unclear", "We use public weather data to train AI models."],
+  ["ai", "yes", "We use your data to train Artificial Intelligence models."],
+  ["sell", "unclear", "Do we sell your data? How does this work? What is next? Read on."],
+  ["share", "unclear", "They write: “We share your personal data.”"],
   ["ads", "unclear", "We show ads about our offers to nobody."],
   ["sell", "unclear", "Acme sells cars. Partners sell your data."],
   ["share", "unclear", "Our partners share your data."],
@@ -190,6 +214,13 @@ test("step 8b every excerpt is text of the page, with the lines that it belongs 
   ]);
   const nested = topicOf(explain(P("We share your data with:"), I("partners, such as:"), N(2, "Acme Ads")), "Sharing data");
   assert.deepEqual(nested.sentences[0].excerpts, ["We share your data with:", "partners, such as:", "Acme Ads"]);
+  const turned = topicOf(explain("We do not sell your data.", "However, we do for:", I("Your personal data: we sell it to Acme.")), "Selling data");
+  assert.deepEqual(turned.sentences.map(({ excerpts }) => excerpts[0]), ["We do not sell your data.", "However, we do for:"]);
+  assert.equal(turned.verdict, "unclear");
+  const both = topicOf(explain("We do not sell your data for money and we sell your personal data to advertisers."), "Selling data");
+  assert.deepEqual(both.sentences.map(({ sound }) => sound), ["unclear"], "a no and a yes in one sentence");
+  const asked = topicOf(explain("Only in California:", I("Do we sell your data?")), "Selling data");
+  assert.deepEqual(asked.sentences, [{ excerpts: ["Only in California:", "Do we sell your data?"], sound: "unclear" }]);
   const clear = topicOf(explain(H("Information we share about you"), "We share your data with partners."), "Sharing data");
   assert.deepEqual(clear.sentences.map(({ excerpts }) => excerpts), [["We share your data with partners."]], "a sentence is better than a heading");
 });
@@ -230,6 +261,9 @@ test("step 8b topics without a sound only show sentences, and every topic is fou
     assert.equal(topic.verdict, null, title);
     assert.deepEqual(topic.sentences, [{ excerpts: [text], sound: null }], title);
   }
+  assert.ok(topicOf(explain("Consent is mandatory."), "Consent"));
+  assert.ok(topicOf(explain("We retain your data."), "How long they keep it"));
+  assert.ok(topicOf(explain("Retention"), "How long they keep it"));
   const none = explain("We like shoes.");
   assert.equal(none.notFound.length + all(none).length, 23);
   assert.ok(all(none).every(({ sentences }) => sentences.length));

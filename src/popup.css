@@ -39,7 +39,7 @@ header h1 { margin: 0; font-size: 15px; }
 .block-toggle input { width: 15px; height: 15px; accent-color: var(--allow); }
 
 .reading { padding: 10px 14px; border-bottom: 1px solid var(--line); }
-.reading > button {
+.reading button {
   background: transparent;
   color: var(--text);
   border: 1px solid var(--line);
@@ -48,10 +48,13 @@ header h1 { margin: 0; font-size: 15px; }
   font-size: 12px;
   cursor: pointer;
 }
+#reading button { margin-top: 4px; }
 #reading { max-height: 380px; overflow-y: auto; overflow-wrap: anywhere; }
 #reading p { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
 #reading .reading-title { color: var(--text); font-weight: 600; }
 #reading h2 { margin: 12px 0 0; font-size: 13px; }
+#reading .page-link { margin-top: 10px; color: var(--text); font-weight: 600; }
+#reading .page-link + p { margin-top: 2px; }
 #reading ul { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
 #reading li { margin-top: 4px; }
 #reading details { margin-top: 6px; }

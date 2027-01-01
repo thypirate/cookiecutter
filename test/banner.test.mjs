@@ -2272,7 +2272,7 @@ test("2b visible time only: hidden start, long hidden, 7 s hidden, switches", ()
   {
     const banner = h(
       "div",
-      { className: "cmplz-cookiebanner" },
+      { className: "cmplz-cookiebanner", style: { position: "fixed" } },
       h("p", {}, "Usamos cookies")
     );
     const doc = makeDocument({
@@ -2301,7 +2301,7 @@ test("2b visible time only: hidden start, long hidden, 7 s hidden, switches", ()
   {
     const banner = h(
       "div",
-      { className: "cmplz-cookiebanner" },
+      { className: "cmplz-cookiebanner", style: { position: "fixed" } },
       h("p", {}, "Usamos cookies")
     );
     const doc = makeDocument({ bodyChildren: [banner] });
@@ -2336,7 +2336,7 @@ test("2b visible time only: hidden start, long hidden, 7 s hidden, switches", ()
   {
     const banner = h(
       "div",
-      { className: "cmplz-cookiebanner" },
+      { className: "cmplz-cookiebanner", style: { position: "fixed" } },
       h("p", {}, "Usamos cookies")
     );
     const doc = makeDocument({ bodyChildren: [banner] });
@@ -2553,7 +2553,7 @@ test("2b wrappers around main content stay visible", () => {
 test("2b hiding leaves overflow unchanged", () => {
   const banner = h(
     "div",
-    { className: "cmplz-cookiebanner" },
+    { className: "cmplz-cookiebanner", style: { position: "fixed" } },
     h("p", {}, "Usamos cookies")
   );
   const doc = makeDocument({ bodyChildren: [banner] });
@@ -2576,7 +2576,7 @@ function svgLink(options, label) {
 
 test("step 4b2 an SVG reject link never throws and its banner is hidden", () => {
   const link = svgLink({ id: "onetrust-reject-all-handler" }, "Reject all");
-  const banner = h("div", { id: "onetrust-consent-sdk" }, h("p", {}, "We use cookies"), link);
+  const banner = h("div", { id: "onetrust-consent-sdk", style: { position: "fixed" } }, h("p", {}, "We use cookies"), link);
   const doc = makeDocument({ bodyChildren: [banner] });
   const ctrl = runContentScript(doc);
   ctrl.advance(4000);
@@ -2649,7 +2649,7 @@ test("step 5b a wrapper outside a shadow root stays visible when the notice is i
     const host = h("div", {});
     host.attachShadow().appendChild(make());
     const wrapper = h("div", { className: "cmplz-cookiebanner" }, host);
-    const plain = h("div", { className: "cmplz-cookiebanner" }, h("p", {}, "Usamos cookies"));
+    const plain = h("div", { className: "cmplz-cookiebanner", style: { position: "fixed" } }, h("p", {}, "Usamos cookies"));
     const ctrl = runContentScript(makeDocument({ bodyChildren: [wrapper, plain] }));
     ctrl.advance(8000);
     assert.equal(isDisplayNone(wrapper), false);
@@ -2718,14 +2718,16 @@ test("step 5b five faults hidden reject text and conflicting image labels do not
     runContentScript(doc);
     assert.equal(reject.clickCount, 0);
   }
-  for (const image of [
-    () => h("img", { attrs: { alt: "" } }),
-    () => h("svg", {}, h("title", {}, "")),
+  // A picture without a name can still show "Accept all". A plain drawing is an icon.
+  for (const [image, clicks] of [
+    [() => h("img", { attrs: { alt: "" } }), 0],
+    [() => h("canvas", {}), 0],
+    [() => h("svg", {}, h("title", {}, "")), 1],
   ]) {
     const { doc, reject } = strictPanel("Reject all");
     reject.appendChild(image());
     runContentScript(doc);
-    assert.equal(reject.clickCount, 1);
+    assert.equal(reject.clickCount, clicks);
   }
 });
 
@@ -2865,7 +2867,7 @@ test("step 5b five faults clear cookie banners still hide", () => {
   layered.advance(8000);
   assert.equal(isDisplayNone(inner), true, "notice in a floating layer hides in main");
 
-  const curated = h("div", { className: "cmplz-cookiebanner" }, h("p", {}, "x".repeat(2001)));
+  const curated = h("div", { className: "cmplz-cookiebanner", style: { position: "fixed" } }, h("p", {}, "x".repeat(2001)));
   const curatedRun = runContentScript(makeDocument({ bodyChildren: [curated] }));
   curatedRun.advance(8000);
   assert.equal(isDisplayNone(curated), true);
@@ -3018,6 +3020,10 @@ test("step 8a review a Reject button with an unclear label is not clicked", () =
     "other name inside": (reject, span) => span.setAttribute("aria-label", "Accept all"),
     "slot inside": (reject) => reject.appendChild(h("slot", {})),
     "label cut away": (reject, span) => { span.computedStyle.clipPath = "inset(50%)"; },
+    "label cut away the old way": (reject, span) => { span.computedStyle.clip = "rect(0px, 0px, 0px, 0px)"; },
+    "label outside the button": (reject, span) => { span.rect = { width: 90, height: 20, top: 10, left: -9999, right: -9909, bottom: 30 }; },
+    "background picture": (reject) => { reject.computedStyle.backgroundImage = 'url("data:image/png;base64,AA")'; },
+    "background picture inside": (reject, span) => { span.computedStyle.backgroundImage = 'url("a.png")'; },
     "label of one pixel": (reject, span) => { span.rect = { width: 1, height: 1, top: 0, left: 0, right: 1, bottom: 1 }; },
     "label scaled to nothing": (reject, span) => { span.rect = { width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 }; },
   };
@@ -3052,6 +3058,16 @@ test("step 8a review a dialog with another question or description is not reject
   assert.equal(run([h("p", {}, use), h("p", {}, "Please approve or decline the new members.")]), 0, "other answer");
   assert.equal(run([h("h3", {}, "Cookies"), h("p", {}, use), h("h3", {}, "Pending invoices")]), 0, "second heading");
   assert.equal(run([h("h3", {}, "Cookies"), h("p", {}, use), h("h3", {}, "Cookie choices")]), 1, "two cookie headings");
+  assert.equal(run([h("p", {}, "Improve your visit to our site."), h("p", {}, use)]), 0, "another subject first");
+  for (const text of [
+    "These are your pending friend requests. Accept or reject them all.", "Three pending invitations. Your answer applies to all invitations.",
+    "Decide on all 3 bookings now.", "Three things are waiting.", "Your team sent new messages to this website.",
+    "Should we send your data to this device?",
+  ]) assert.equal(run([h("p", {}, use), h("p", {}, text)]), 0, text);
+  for (const text of [
+    "We and our partners store and access information on a device.", "You can change your choices at any time.", "Learn more in our policy.",
+    "This helps us improve your experience and measure visits.", "Some are necessary for the site to function.",
+  ]) assert.equal(run([h("p", {}, use), h("p", {}, text)]), 1, text);
   for (const name of ["Analytics", "Strictly necessary", "Marketing & advertising", "Statistics"]) {
     assert.equal(run([h("h3", {}, "Cookies"), h("p", {}, use), h("h3", {}, name)]), 1, name);
   }
@@ -3089,6 +3105,15 @@ test("step 8a review policy text with a button stays, a banner with an answer hi
   const curated = h("div", { className: "cmplz-cookiebanner" }, "We are updating our privacy policy tomorrow.");
   const named = h("div", { className: "cmplz-cookiebanner" }, h("h2", {}, "Privacy policy"), h("p", {}, "From Monday we will share purchase histories with advertisers."));
   assert.equal(hiddenAfterWait([named], named), false, "policy text in a curated container");
+  const part = (heading, button, more = {}) =>
+    h("div", { className: "cmplz-cookiebanner", ...more }, h("h2", {}, heading), h("p", {}, "We keep cookie and payment records for seven years."), ...(button ? [h("button", {}, button)] : []));
+  for (const match of [
+    part("Privacy policy", "Continue"), part("How long we keep your data"), part("How long we keep cookies", "Settings"), part("Your rights", "Manage cookies"),
+    part("How long we keep your data", "", { style: { position: "fixed" } }), part("Cookies"),
+  ]) assert.equal(hiddenAfterWait([match], match), false, match.textContent);
+  for (const match of [part("Cookies", "Accept all"), part("Cookies", "OK"), part("Cookies", "", { style: { position: "fixed" } })]) {
+    assert.equal(hiddenAfterWait([match], match), true, match.textContent);
+  }
   assert.equal(hiddenAfterWait([curated], curated), false, "update in a curated container");
   const hide = {
     close: policy(h("p", {}, "Usamos cookies."), h("button", { attrs: { "aria-label": "Close" } })),

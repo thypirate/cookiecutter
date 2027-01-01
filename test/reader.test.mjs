@@ -23,18 +23,26 @@ function h(tag, options = {}, ...children) {
       visibility: "visible",
       opacity: "1",
       position: "static",
+      clipPath: "none",
+      clip: "auto",
+      color: "rgb(0, 0, 0)",
+      fontSize: "16px",
       ...style,
     },
     before: {},
     after: {},
     getAttribute: (name) => (name in attrs ? attrs[name] : null),
-    querySelector(name) {
-      for (const child of this.childNodes) {
-        if (child.nodeType !== 1) continue;
-        const found = child.localName === name ? child : child.querySelector(name);
-        if (found) return found;
-      }
-      return null;
+    querySelectorAll(names) {
+      const inside = this.childNodes.filter((child) => child.nodeType === 1);
+      return inside.flatMap((child) => [...(names.split(", ").includes(child.localName) ? [child] : []), ...child.querySelectorAll(names)]);
+    },
+    seen: true,
+    checkVisibility() {
+      return this.seen && this.computed.display !== "none" && this.computed.visibility === "visible" && parseFloat(this.computed.opacity) > 0;
+    },
+    rect: { width: 80, height: 20 },
+    getBoundingClientRect() {
+      return this.rect;
     },
     assignedNodes: () => [],
     contains(other) {
@@ -44,6 +52,12 @@ function h(tag, options = {}, ...children) {
       return this.childNodes.map((child) => child.textContent).join("");
     },
   };
+  if (tag === "a") {
+    // As in a browser: the full address, or the raw text when it is no address.
+    const url = "href" in attrs ? URL.parse(attrs.href, URL_) : null;
+    const { href = attrs.href ?? "", protocol = ":", username = "", password = "" } = url ?? {};
+    Object.assign(el, { href, protocol, username, password });
+  }
   for (const child of children) {
     el.childNodes.push(typeof child === "string" ? { nodeType: 3, textContent: child } : child);
   }
@@ -138,6 +152,19 @@ test("step 8b words in a picture or from the style sheet leave a visible gap", (
   assert.deepEqual(read(styled("after")), ["We x […] sell data", true]);
   assert.deepEqual(read(h("svg", {}, h("g", {}, h("text", {}, "do not")))), ["We […] sell data", true]);
   assert.deepEqual(read(h("img", { alt: "do not" })), ["We […] sell data", true]);
+  const two = h("svg", {}, h("text", {}, "1"), h("text", {}, "do not"));
+  assert.deepEqual(read(two), ["We […] sell data", true], "the second text of a drawing");
+  for (const [tag, options] of [
+    ["span", { role: "navigation" }], ["span", { role: "menu" }], ["span", { "aria-modal": "true" }], ["span", { style: { position: "fixed" } }], ["iframe", {}], ["canvas", {}],
+  ]) {
+    assert.deepEqual(read(h(tag, options, "do not")), ["We […] sell data", true], tag + JSON.stringify(options));
+  }
+  assert.deepEqual(read(h("span", { role: "menu", style: { display: "none" } }, "do not"))[1], false, "a hidden menu");
+  for (const tag of ["script", "style", "template", "noscript"]) {
+    assert.deepEqual(read(h(tag, {}, "do not")), ["We sell data", false], tag);
+  }
+  const beside = load(h("body", {}, h("nav", {}, "Menu"), h("p", {}, FILL), h("nav", {}, "Menu")))();
+  assert.deepEqual([beside.blocks.length, beside.gaps], [1, false], "a menu between paragraphs is no gap");
   const plain = ["We sell data", false];
   assert.deepEqual(read(h("svg", {}, h("title", {}, "Logo"))), plain, "a drawing without words");
   assert.deepEqual(read(h("img", { alt: "" })), plain, "a picture without words");
@@ -235,4 +262,97 @@ test("step 8a only our popup gets an answer, for this page, in the top frame", (
   assert.equal(load(body(), { incognito: true })(), undefined, "private window");
   assert.equal(load(body(), { incognito: null })(), undefined, "unknown window");
   assert.equal(load(body(), { url: "file:///tmp/a.html" })(), undefined, "local file");
+});
+
+// ── Step 8c: find the privacy pages ──────────────────────────────
+const A = (label, href = "/p", options = {}) => h("a", { href, ...options }, label);
+const find = (body, options) => {
+  const ask = load(body, options);
+  return ask({ type: "find-privacy-pages", url: options?.url ?? URL_ });
+};
+const change = (el, edit) => { edit(el); return el; };
+const links = (...children) => find(h("body", {}, ...children)).links;
+
+test("step 8c the visible name of a link decides", () => {
+  const yes = [
+    "Privacy", "Cookies", "PRIVACY POLICY", "Privacy Policy ›", "Our privacy policy", "Cookie settings", "Privacy & Cookies", "Privacy and cookie policy",
+    "Data protection", "Your Privacy Choices", "Do Not Sell or Share My Personal Information", "Do not sell my info", "Privacy Center", "Privacy Centre",
+    "Privacy & Terms", "Terms and Privacy", "Acme Shop Privacy Policy", "How Acme uses cookies", "How we use cookies", "Read our privacy notice.", "Cookies Policy",
+  ];
+  const no = [
+    "Chocolate cookies", "Legal thrillers", "Terms", "Contact", "Privacy fences for your garden", "Ten cookie recipes", "How to write a good privacy policy",
+    "Why privacy matters", "Not a privacy policy", "No privacy policy", "Cookie tins", "Sell your car", "We do not sell your data", "", "Datenschutz", "x".repeat(70) + " privacy policy",
+  ];
+  for (const label of yes) assert.deepEqual(links(A(label)), [{ label, address: "https://www.example.com/p" }], label);
+  for (const label of no) assert.deepEqual(links(A(label, "/privacy-policy")), [], label);
+});
+
+test("step 8c links are found in menus, banners and shadow roots, but hidden ones are not", () => {
+  const host = h("div");
+  host.shadowRoot = { childNodes: [A("Cookie policy", "/c")] };
+  const found = links(
+    h("nav", {}, A("Privacy", "/a")),
+    h("div", { role: "dialog", style: { position: "fixed" } }, A("Privacy policy", "/b")),
+    host,
+    A(h("span", {}, "Privacy ", h("b", {}, "notice")), "/d"),
+    A(h("svg", {}, h("text", {}, "Look")), "/e"),
+    A("Privacy center", "/fixed", { style: { position: "fixed" } }),
+    A(h("span", {}, h("img", { alt: "Delete account" }), "Privacy"), "/k"),
+    change(A("Privacy", "/l"), (link) => { link.before = { content: '"Delete account "' }; }),
+    change(A("Privacy", "/m"), (link) => { link.seen = false; }),
+    change(A("Privacy", "/n"), (link) => { link.rect = { width: 1, height: 1 }; }),
+    A("Privacy", "/o", { style: { clipPath: "inset(100%)" } }),
+    A("Privacy", "/q", { style: { clip: "rect(0px, 0px, 0px, 0px)" } }),
+    A("Privacy", "/r", { style: { color: "rgba(0, 0, 0, 0)" } }),
+    A("Privacy", "/s", { style: { fontSize: "0px" } }),
+    h("div", { style: { display: "none" } }, A("Privacy", "/f")),
+    h("div", { style: { opacity: "0" } }, A("Privacy", "/g")),
+    h("div", { style: { contentVisibility: "hidden" } }, A("Privacy", "/h")),
+    A("Privacy", "/i", { style: { visibility: "hidden" } }),
+    A(h("span", { style: { display: "none" } }, "Privacy"), "/j")
+  );
+  assert.deepEqual(found.map(({ label, address }) => [label, new URL(address).pathname]), [
+    ["Privacy", "/a"], ["Privacy policy", "/b"], ["Cookie policy", "/c"], ["Privacy notice", "/d"], ["Privacy center", "/fixed"],
+  ]);
+});
+
+test("step 8c only normal addresses of another page are returned, each once", () => {
+  for (const href of [
+    "javascript:alert(1)", "data:text/html,hi", "mailto:a@b.example", "file:///etc/hosts", "blob:https://a.example/1", "https://me:pw@a.example/", "https://me@a.example/", "https://:pw@a.example/",
+    "http://", "#privacy", "", URL_ + "#top", "/" + "x".repeat(2000),
+  ]) {
+    assert.deepEqual(links(A("Privacy", href)), [], href.slice(0, 40));
+  }
+  assert.deepEqual(links(h("a", {}, "Privacy")), [], "no address");
+  const drawn = A("Privacy");
+  drawn.href = { baseVal: "/p" };
+  assert.deepEqual(links(drawn), [], "a link inside a drawing");
+  assert.deepEqual(
+    links(A("Privacy", "/a?x=1#part"), A("Privacy policy", "/a?x=1#part"), A("Cookies", "http://other.example/c")),
+    [{ label: "Privacy", address: "https://www.example.com/a?x=1#part" }, { label: "Cookies", address: "http://other.example/c" }]
+  );
+});
+
+test("step 8c at most ten links, and more is said", () => {
+  const many = (count) => find(h("body", {}, ...Array.from({ length: count }, (_, index) => A("Privacy", "/" + index))));
+  assert.deepEqual([many(10).links.length, many(10).more], [10, false]);
+  assert.deepEqual([many(11).links.length, many(11).more], [10, true]);
+  const again = find(h("body", {}, ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0].map((index) => A("Privacy", "/" + index))));
+  assert.deepEqual([again.links.length, again.more], [10, false], "a repeat is not one more");
+  let deep = A("Privacy", "/deep");
+  for (let i = 0; i < 500; i++) deep = h("div", {}, deep);
+  const result = find(h("body", {}, A("Privacy", "/first"), deep));
+  assert.deepEqual([result.links.length, result.more], [1, true]);
+  assert.deepEqual(find(null), { url: URL_, links: [], more: false });
+});
+
+test("step 8c only our popup gets the links, for this page, in the top frame", () => {
+  const body = h("body", {}, A("Privacy"));
+  const message = { type: "find-privacy-pages", url: URL_ };
+  assert.equal(load(body)(message).links.length, 1);
+  assert.equal(load(body)({ ...message, url: URL_ + "2" }), undefined);
+  assert.equal(load(body)(message, { id: "abc", url: "chrome-extension://abc/other.html" }), undefined);
+  assert.equal(load(body)(message, { id: "other", url: POPUP }), undefined);
+  assert.equal(load(body, { top: false })(message), undefined);
+  assert.equal(load(body, { incognito: true })(message), undefined);
 });

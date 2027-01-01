@@ -329,12 +329,16 @@ popup using two paths that share one safety check:
    Labels with conflicting title/ARIA, or unresolved label references, are
    skipped. So is a button when a part inside it has another `alt`, `title` or
    `aria-label`, a slot, a shadow root or an `aria-labelledby`, when the style
-   sheet adds words to it, or when its text is transparent or has no size. Text in footer, aside, contentinfo or
+   sheet adds words to it, or when its text is transparent, cut away, outside the
+   button or has no size. A picture, canvas, frame or background picture in a
+   button may show other words, so that button is skipped too. Text in footer, aside, contentinfo or
    complementary boilerplate is excluded unless it is the panel itself. A
    generic panel's name (`aria-label` and `aria-labelledby`), description
    (`aria-describedby`), every heading (or a cookie category such as “Analytics”), each sentence
    before “we use cookies”
-   and every question must be about cookies, privacy or consent. A sentence that
+   and every question must be about cookies, privacy or consent. Each later
+   sentence must be about that too, or use a word that cookie banners have
+   (`BANNER_WORDS`) and name no other subject (`OTHER_SUBJECT`). A sentence that
    asks to accept, reject or approve something else, such as invitations, also
    stops the click. A colon,
    semicolon, dash, bar or new line also ends a sentence. Slotted text counts where it is shown.
@@ -353,10 +357,10 @@ popup using two paths that share one safety check:
    roots and slots unless it floats in a fixed/dialog layer. A long-list match
    with text hides only if it has cookie/consent evidence, at most 2000
    characters, and floats (fixed, sticky or dialog) or contains a visible button
-   that rejects, accepts or closes. In the normal page flow, a heading such as
-   “Cookie Policy” or “Privacy notice” keeps it. An
-   empty backdrop hides too. Curated containers are exempt from these three
-   checks. Any container with such a heading and no answer button stays, also a
+   that rejects, accepts or closes (“Continue” and “Settings” do not count). In the normal page flow, a heading such as
+   “Cookie Policy”, “Privacy notice” or “How long we keep your data” keeps it. An
+   empty backdrop hides too. Curated containers may be longer and need no cookie
+   words, but one with text must float or have an answer button too. Any container with such a heading and no answer button stays, also a
    curated or floating one. “Close account” is not an answer button. It never changes page scroll, so a site that locked scrolling for its
    banner may stay locked after hiding.
 
@@ -372,7 +376,8 @@ never hides after a click. Toggle lives in the popup.
 
 ### `src/reader.ts` — read a page on request
 The manifest loads this plain content script in the top frame only. It answers
-one exact message from this extension's popup (`read-page`), only for the
+two exact messages from this extension's popup (`read-page` and
+`find-privacy-pages`), only for the
 sender's open HTTP(S) address. It also checks that the popup is in a normal
 window and that the request is for the top frame. Private windows get no
 answer.
@@ -383,9 +388,10 @@ shadow roots, assigned slots and closed `<details>`. The whole body is read, not
 beside it. Headers, footers and sidebars are therefore read too. CSS can show
 parts in another order than the document has them.
 
-The walk skips scripts, navigation, frames, dialogs and fixed layers. Words in
-a picture (`alt`, or text in an SVG) and words that the style sheet adds leave
-`[…]` too. An item of a list inside a list carries its `level` (2 or more).
+The walk skips scripts, navigation, frames, dialogs and fixed layers. Visible
+ones inside a sentence leave `[…]`, because they may hold a “not”; scripts and
+styles never do. Words in a picture (`alt`, or any text in an SVG) and words that
+the style sheet adds leave `[…]` too. An item of a list inside a list carries its `level` (2 or more).
 Button text is read, because policy pages often use a button to open a section.
 A visible form field, switch or editable part is not read: it leaves `[…]` in
 the text and sets `gaps`, so that “We [switch] sell data” never becomes “We sell
@@ -399,6 +405,15 @@ characters, more than 500,000 characters, more than 200,000 nodes or more than
 The answer contains the page address, title (cut with “…” after 300
 characters), language, `hiddenText`, `gaps` and the text blocks. It is
 held only in the popup: it is not saved, logged or sent anywhere.
+
+For `find-privacy-pages`, the reader looks through the whole page, including
+menus, banners and open shadow roots, but leaves out links that cannot be seen.
+The visible link name decides, in English only; the address is not searched. A
+link is left out when a part of its name cannot be read. It returns
+at most ten unique HTTP(S) addresses. Each has no user name or password, is
+no longer than 2,000 characters and is not a place on the current page. If a
+long page or an eleventh link stops the walk, it says there may be more.
+If no link was found by then, the popup says that only a part was searched.
 
 ### `src/policy-rules.ts` — explain a policy in simple words
 This popup-only module is pure: text blocks and the site's host go in, and an
@@ -416,14 +431,16 @@ limiting heading, a table cell or more than 700 characters makes it unclear.
 
 A list item keeps the lines above it, up to five levels. Words such as
 “However” or “Except” keep a sentence with the one before it, also across
-blocks. A question stays with its answer. Every excerpt is an exact piece of the
+blocks. Such a line can also open a list; then each item keeps it. A question
+stays with its answer, and without one it is unclear. A yes needs the plain form:
+your data for ads or AI, and cookies as the thing that is used. Every excerpt is an exact piece of the
 page; separate pieces are shown apart.
 
 The topic says “no” only if every sentence with its words is a plain no.
 “Partly” means a plain no beside sentences that we cannot tell. A yes beside a
 no means “look closer”. At most three sentences are shown, or one of each sound
 first, and the rest are counted. Topics whose words were not found are named;
-the page may use other words. The rules never say that a site is safe or
+the popup says that it could not find a sentence, not that there is none. The rules never say that a site is safe or
 recommend a choice.
 
 ### `src/ai.ts` — disabled AI assist stub
@@ -482,12 +499,13 @@ What you see when you click the toolbar icon.
    `createElement`, `textContent`, `appendChild` and `replaceChildren`; popup
    text never uses `innerHTML`.
 
-The popup adds a disabled **Explain this page** button until it has a normal
-HTTP(S) page. A click sends one `read-page` message to frame 0 and rechecks the
-active tab, address and private-window flag before and after the answer. If
-anything changes, no text is shown. `tabs.onUpdated` takes a shown or expected
-result away when that tab reloads or gets another address; it needs no extra
-permission. A page that replaces its text without a new address is not noticed.
+The popup adds disabled **Explain this page** and **Find privacy pages** buttons
+until it has a normal HTTP(S) page. `askPage()` sends one `read-page` or
+`find-privacy-pages` message to frame 0 and rechecks the active tab, address and
+private-window flag before and after the answer. If anything changes, no text
+is shown. `tabs.onUpdated` takes a shown or expected result away when that tab
+reloads or gets another address; it needs no extra permission. A page that
+replaces its text without a new address is not noticed.
 The result passes the text and host to `explainPolicy()`. It shows the title,
 what was left out, “In short”, up to four parts with a closed `<details>` block
 per topic, and the topics that were not found. A message says when the text is
@@ -496,6 +514,14 @@ says that “sounds like” is a guess and that this is not legal advice.
 Empty, hidden-only and too-long pages receive their own text. All page text is
 inserted with `textContent`; the result is cleared when the popup can no longer
 show the page.
+
+Link results show each visible name, the full address and one **Open** button.
+The English-only limit is said when no links are found. The popup also says
+when there may be more links and explains that opening one is like a normal
+click. `openLink()` rechecks that the same page is still open and was not
+reloaded, then opens the shown address. No tab opens without that click.
+The privacy scanner allows one exact page-message call and one exact
+`browser.tabs.create({ url: address })` call, in the popup only.
 
 The popup no longer imports `setSitePolicy`. It keeps the page of the list it
 shows (`tabId`, `storeId`, `scheme`, `host`) and sends exactly that with every

@@ -127,6 +127,9 @@ type TextBlock = {
   level?: number;
 };
 
+type PageLink = { label: string; address: string };
+type PrivacyLinks = { url: string; links: PageLink[]; more: boolean };
+
 type PageReading =
   | {
       ok: true;

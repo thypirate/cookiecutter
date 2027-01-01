@@ -10,19 +10,25 @@ It is for people who care about privacy and are tired of cookie banners and popu
 - Deletes tracking cookies it recognises. Analytics, advertising and social
   cookies are refused from the start, and you can change that for each site.
 - Rejects cookie banners when it finds a clear reject choice. Otherwise it hides
-  the banners it knows after 8 seconds. You can switch this off.
+  banners it knows after 8 seconds, if they float over the page or have an
+  answer button. You can switch this off.
 - Warns you before deleting a cookie it only guesses about or does not know.
 - Sorts an English privacy or cookie policy by topic when you press "Explain
   this page". It shows the sentences, says how they sound ("sounds like yes",
   "look closer") and explains each topic in plain words. Menus, pop-ups,
   pictures and form fields are left out. Everything stays in the popup.
+- "Find privacy pages" lists the privacy and cookie pages linked on the open
+  page. It knows English link names only. A page opens only when you press
+  "Open".
 
 ## What it does not do
 
 - Nothing leaves your device. The extension does not make network calls.
+  Pressing "Open" visits that page like a normal click.
 - When it rejects a banner, the website may save or send that answer itself.
 - It never clicks a button it can read as "Accept". When a button or banner is
-  unclear, it leaves it alone, so some banners stay open.
+  unclear, for example with a picture inside the button, it leaves it alone. So
+  some banners stay open.
 - It does not read or send cookie values.
 - It does not block network requests.
 - Necessary cookies always stay.

@@ -477,6 +477,13 @@
     return "";
   }
 
+  // A picture can show any words. We cannot read it.
+  const PICTURE_TAGS = new Set(["img", "picture", "image", "canvas", "video", "object", "embed", "iframe"]);
+
+  function hasPicture(el: PageElement): boolean {
+    return PICTURE_TAGS.has(tagOf(el)) || /url\(/i.test(computedStyleOf(el)?.backgroundImage || "");
+  }
+
   // Words that the style sheet adds, or a label that is there but not seen.
   function hasUnseenLabel(el: PageElement): boolean {
     for (const part of ["::before", "::after"]) {
@@ -494,6 +501,7 @@
       width < 2 ||
       height < 2 ||
       !/^(?:none)?$/.test(style.clipPath || "") ||
+      !/^(?:auto)?$/.test(style.clip || "") ||
       parseFloat(style.opacity) === 0 ||
       parseFloat(style.fontSize) === 0 ||
       /^(?:transparent|rgba\(.*,\s*0\))$/.test(style.color || "")
@@ -503,8 +511,13 @@
   // A part of the button may say something else than its text. A label kept
   // elsewhere, in a slot or in a shadow root counts as different: we cannot be sure.
   function hasOtherLabel(el: PageElement, norm: string): boolean {
-    if (hasUnseenLabel(el)) return true;
+    if (hasUnseenLabel(el) || hasPicture(el)) return true;
+    const box = el.getBoundingClientRect();
     for (const child of safeQueryAll(el, "*")) {
+      if (hasPicture(child)) return true;
+      const { left, right, top, bottom } = child.getBoundingClientRect();
+      const outside = right <= box.left || left >= box.right || bottom <= box.top || top >= box.bottom;
+      if (outside && (child.textContent || "").trim()) return true;
       if (child.shadowRoot || tagOf(child) === "slot" || hasAttr(child, "aria-labelledby")) return true;
       if (hasUnseenLabel(child)) return true;
       const labels = [attr(child, "alt"), attr(child, "aria-label"), attr(child, "title")];
@@ -688,6 +701,12 @@
   const CATEGORY_HEADING =
     /^(?:(?:strictly|always|and|or|&) ?|(?:necessary|essential|required|active|functional|functionality|preferences?|settings|analytics?|analytical|statistics?|statistical|performance|measurement|marketing|advertising|ads|targeting|tracking|personali[sz]ation|social media|unclassified|optional)\b ?)+$/;
 
+  // A sentence after "we use cookies" must be one that cookie banners have.
+  const BANNER_WORDS =
+    /privacy|consent|\btrack|personal|\bdata\b|partner|vendor|third.part|advert|\bads\b|analy|statisti|marketing|preference|setting|\bchoices?\b|\bchoose\b|experience|website|\bsite\b|traffic|brows|device|polic|learn more|read more|more info|find out|any ?time|necessary|essential|function|technolog|\bcontent\b|improve|measur|visit|text files|can (?:always )?change|withdraw/;
+  const OTHER_SUBJECT =
+    /\b(?:pending|invit\w*|friends?|bookings?|reservations?|payments?|invoices?|orders|members?|meetings?|requests?|messages?|teams?|subscriptions?|newsletters?|accounts?|purchases?|deliver\w*|comments?|followers?|calls?)\b/;
+
   function asksForSomethingElse(text: string): boolean {
     for (const [, noun] of text.matchAll(ANSWERS)) if (!ANSWERED.test(noun ?? "")) return true;
     return false;
@@ -695,7 +714,8 @@
 
   // An ordinary dialog may only mention cookies in passing. Its name, its first
   // headings, each sentence before "we use cookies", each question and each
-  // answer it asks for must be about cookies too.
+  // answer it asks for must be about cookies too. Later sentences must be
+  // ones that a cookie banner has.
   function asksAboutCookies(panel: PageElement, blocks: CopyBlock[]): boolean {
     const name = normalizeText(attr(panel, "aria-label"));
     if (name && !COOKIE_TOPIC.test(name)) return false;
@@ -715,7 +735,8 @@
         if (!/\p{L}/u.test(text)) continue;
         if (asksForSomethingElse(text)) return false;
         if (hasPhrase(text, "we use cookies")) found = true;
-        else if ((!found || text.includes("?")) && !COOKIE_TOPIC.test(text)) return false;
+        else if (COOKIE_TOPIC.test(text)) continue;
+        else if (!found || text.includes("?") || !BANNER_WORDS.test(text) || OTHER_SUBJECT.test(text)) return false;
       }
     }
     return found;
@@ -975,9 +996,9 @@
   );
   const LONG_TEXT = 2000;
   const POLICY_HEADING =
-    /\b(?:policy|policies|notice|statement|política|politique|informativa)\b|richtlinie|erklärung/i;
+    /\b(?:policy|policies|notice|statement|how long|retention|rights|what (?:data|information|we)|how we|política|politique|informativa)\b|richtlinie|erklärung/i;
   const CLOSE_LABEL =
-    /^(?:[x×✕✖]|(?:close|dismiss|hide)(?: (?:this|the))?(?: cookie| privacy)?(?: (?:banner|notice|message|window|pop-?up|dialog))?|(?:ok,? |yes,? )?i understand|understood|got it|continue(?: to (?:the )?(?:site|website))?|(?:(?:manage|change|open|customi[sz]e|my|your|cookie|privacy|consent|tracking) )*(?:settings|preferences|choices|options|cookies)|manage|customi[sz]e|fechar|cerrar|entendi|entendido|fermer|j'ai compris|compris|schließen|verstanden|einstellungen|cookie-einstellungen|chiudi|(?:ho )?capito)[.!]?$/i;
+    /^(?:[x×✕✖]|(?:close|dismiss|hide)(?: (?:this|the))?(?: cookie| privacy)?(?: (?:banner|notice|message|window|pop-?up|dialog))?|(?:ok,? |yes,? )?i understand|understood|got it|fechar|cerrar|entendi|entendido|fermer|j'ai compris|compris|schließen|verstanden|chiudi|(?:ho )?capito)[.!]?$/i;
 
   function shownText(node: DomNode | null | undefined): string {
     if (!node) return "";
@@ -1033,16 +1054,18 @@
     return subtreeMatches(el, (node) => isHeading(node) && POLICY_HEADING.test(normalizeText(shownText(node))));
   }
 
-  // Page text may use a banner's name. Leave it unless it looks like a banner.
+  // Page text may use a banner's name. Leave it unless it looks like a banner:
+  // it floats, or it has a button that answers or closes it.
   function looksLikePageText(el: PageElement): boolean {
     const text = shownText(el).replace(/\s+/g, " ").trim();
     if (POLICY_UPDATE.test(text)) return true;
     // A policy text may use a banner's name. Without an answer button we leave it.
     if (hasPolicyHeading(el) && !hasAnswerButton(el)) return true;
+    if (text && !looksLikeLayer(el)) return true;
     if (matchesAny(el, HIDE_SELECTORS)) return false;
     if (text.length > LONG_TEXT) return true;
     if (!text) return false;
-    if (!looksLikeLayer(el) || (!isInLayer(el) && hasPolicyHeading(el))) return true;
+    if (!isInLayer(el) && hasPolicyHeading(el)) return true;
     if (COOKIE_WORD.test(text)) return false;
     return !CONSENT_NAME.test(`${attr(el, "id") || ""} ${attr(el, "class") || ""}`);
   }

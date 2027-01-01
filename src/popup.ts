@@ -33,6 +33,7 @@ const $site = document.getElementById("site-label") as HTMLElement;
 const $status = document.getElementById("status") as HTMLElement;
 const $autoReject = document.getElementById("auto-reject") as HTMLInputElement;
 const $readPage = document.getElementById("read-page") as HTMLButtonElement;
+const $findPages = document.getElementById("find-pages") as HTMLButtonElement;
 const $reading = document.getElementById("reading") as HTMLElement;
 
 const SITE_NOTE_TEXT =
@@ -149,6 +150,10 @@ function lockControls(locked: boolean): void {
   $autoReject.disabled = locked || !autoRejectKnown;
   $autoReject.indeterminate = !autoRejectKnown;
   $readPage.disabled = locked || !shownPage;
+  $findPages.disabled = locked || !shownPage;
+  for (const button of $reading.querySelectorAll("button")) {
+    button.disabled = locked;
+  }
 }
 
 async function runAction(
@@ -642,7 +647,13 @@ const GAPS_TEXT = "“[…]” marks something that we did not read, such as a f
 const ABOUT_TEXT =
   "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. Open a topic to read the sentences. Nothing was saved or sent.";
 const NOT_FOUND_TEXT =
-  "We looked for common words about these and found none. The page may use other words, or say it in a menu, pop-up or picture.";
+  "We could not find a sentence about these. The page may still say something, in other words or in a menu, pop-up or picture.";
+const LINKS_TEXT =
+  "These links look like privacy or cookie pages. Open one, then press “Explain this page” there. Opening it is like clicking the link.";
+const MORE_LINKS_TEXT = "There may be more such links on this page.";
+const NO_LINKS_TEXT =
+  "We could not find a link to another privacy or cookie page here. We only know English link names for now. Look at the bottom of the page or in its menu.";
+const PART_SEARCHED_TEXT = "This page is so big that we only searched a part of it.";
 const LEGAL_TEXT = "The rules can miss or misread things. This is not legal advice.";
 const EXPLAIN_REASONS = {
   language: "We can only explain policies in English for now.",
@@ -753,7 +764,11 @@ browser.tabs.onUpdated.addListener((tabId, info) => {
   if ($reading.querySelector("p")) sayReading(PAGE_CHANGED_SAVE_TEXT);
 });
 
-async function readPage(): Promise<void> {
+// Asks the open page once and shows the answer, if it is still the same page.
+async function askPage<Reply>(
+  type: "read-page" | "find-privacy-pages",
+  show: (reply: Reply, target: { url: string; host: string }) => void
+): Promise<void> {
   const version = pageVersion;
   $reading.replaceChildren();
   const target = await openTab();
@@ -761,9 +776,9 @@ async function readPage(): Promise<void> {
     sayReading(PAGE_CHANGED_SAVE_TEXT);
     return;
   }
-  let reply: PageReading | null | undefined;
+  let reply: Reply | null | undefined;
   try {
-    reply = await browser.tabs.sendMessage(target.tabId, { type: "read-page", url: target.url }, { frameId: 0 });
+    reply = await browser.tabs.sendMessage(target.tabId, { type, url: target.url }, { frameId: 0 });
   } catch {
     // No answer: said below.
   }
@@ -772,13 +787,60 @@ async function readPage(): Promise<void> {
     sayReading(PAGE_CHANGED_SAVE_TEXT);
     return;
   }
-  if (!reply) sayReading(READ_ERROR_TEXT);
-  else if (!reply.ok) sayReading(READ_REASONS[reply.reason] ?? READ_ERROR_TEXT);
-  else if (reply.url !== target.url) sayReading(PAGE_CHANGED_SAVE_TEXT);
-  else showReading(reply, target.host);
+  if (reply) show(reply, target);
+  else sayReading(READ_ERROR_TEXT);
+}
+
+function readPage(): Promise<void> {
+  return askPage<PageReading>("read-page", (reply, target) => {
+    if (!reply.ok) sayReading(READ_REASONS[reply.reason] ?? READ_ERROR_TEXT);
+    else if (reply.url !== target.url) sayReading(PAGE_CHANGED_SAVE_TEXT);
+    else showReading(reply, target.host);
+  });
+}
+
+function findPages(): Promise<void> {
+  return askPage<PrivacyLinks>("find-privacy-pages", (reply, target) => {
+    if (reply.url !== target.url) sayReading(PAGE_CHANGED_SAVE_TEXT);
+    else showLinks(reply);
+  });
+}
+
+function showLinks({ links, more }: PrivacyLinks): void {
+  const web = links.filter(({ address }) => /^https?:\/\//.test(address));
+  if (!web.length) {
+    sayReading(more ? `${NO_LINKS_TEXT} ${PART_SEARCHED_TEXT}` : NO_LINKS_TEXT);
+    return;
+  }
+  const parts: HTMLElement[] = [makeElement("p", "", LINKS_TEXT)];
+  for (const { label, address } of web) {
+    const button = makeElement("button", "", "Open");
+    button.type = "button";
+    button.setAttribute("aria-label", `Open ${label}`);
+    onSingleClick(button, () => openLink(address));
+    parts.push(makeElement("p", "page-link", label), makeElement("p", "", address), button);
+  }
+  if (more) parts.push(makeElement("p", "", MORE_LINKS_TEXT));
+  $reading.replaceChildren(...parts);
+}
+
+// The only place that opens a page: an address that the popup shows, for a page
+// that is still open.
+async function openLink(address: string): Promise<void> {
+  const version = pageVersion;
+  if (!(await openTab()) || version !== pageVersion) {
+    sayReading(PAGE_CHANGED_SAVE_TEXT);
+    return;
+  }
+  try {
+    await browser.tabs.create({ url: address });
+  } catch {
+    setStatus("Could not open this page.");
+  }
 }
 
 onSingleClick($readPage, readPage);
+onSingleClick($findPages, findPages);
 
 async function start(): Promise<void> {
   actionBusy = true;

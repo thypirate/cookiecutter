@@ -98,6 +98,10 @@ const QUOTED = /[“"][^“”"]*\s[^“”"]*\s[^“”"]*\s[^“”"]*[”"]/;
 // A heading such as "For residents of Vermont only" limits what is below it.
 const LIMITING = /\b(?:only|residents?|if|when|unless|except\w*|examples?|exercise|false|children|minors?|not)\b/i;
 
+function unanswered(question: string[]): Statement {
+  return { text: plain(question.join(" ")), excerpts: question, heading: false, certain: false };
+}
+
 function statementsOf(blocks: TextBlock[]): Statement[] {
   const out: Statement[] = [];
   // leads[0] is the line before the list, leads[1] the item above a list inside it.
@@ -117,7 +121,8 @@ function statementsOf(blocks: TextBlock[]): Statement[] {
       if (index === 0 && before && !leads.length && TURN.test(sentence)) {
         before.excerpts.push(sentence);
         before.text += " " + plain(sentence);
-        return;
+        // It can also open a list: "However, in these cases:".
+        if (!opensList || sentences.length > 1) return;
       }
       if (opensList && index === sentences.length - 1 && sentence.length <= MAX_SENTENCE && level < MAX_LEVEL) {
         // Half a sentence: it is read together with each item of its list.
@@ -130,7 +135,8 @@ function statementsOf(blocks: TextBlock[]): Statement[] {
       question = [];
       // A question says nothing without its answer.
       if (sentence.endsWith("?")) {
-        question = excerpts.slice(-2);
+        if (asked.length) out.push(unanswered(asked));
+        question = [...above, sentence];
         return;
       }
       const length = excerpts.reduce((sum, one) => sum + one.length, 0);
@@ -144,7 +150,7 @@ function statementsOf(blocks: TextBlock[]): Statement[] {
       });
     });
   });
-  if (question.length) out.push({ text: plain(question.join(" ")), excerpts: question, heading: false, certain: false });
+  if (question.length) out.push(unanswered(question));
   return out;
 }
 
@@ -156,8 +162,8 @@ const NOT = "(?:(?:do|does|will|would|shall|can) (?:not|never)|(?:don|doesn|won|
 // Other verbs of the same list: "sell, rent or share".
 const BEFORE = "(?:[a-z]+(?:,|,? (?:or|and|and/or)) ){0,6}";
 const AFTER = "(?:(?:,|,? (?:or|and|and/or)) [a-z]+){0,6}";
-const WHOLE = "any|all|of|your|our|the|this|that|these|user|users|users'|user's|customer|customers|customer's|personal|personally|identifiable|individual";
-const KINDS = `(?:${WHOLE}|some|certain|such|private|sensitive|usage|account|covered|collected) `;
+const WHOLE = "any|of|your|our|the|this|that|these|user|users|users'|user's|customer|customers|customer's|personal|personally|identifiable|individual";
+const KINDS = `(?:${WHOLE}|all|some|certain|such|private|sensitive|usage|account|covered|collected) `;
 // "Your data", but not "your data plan".
 const END_OF_DATA = "(?= (?:to|with|for|and|or|from|in|when|about|that|as|we|by|through|at|on|under|if|only|outside|so|because|including|such|via|using|during|within|between|among)\\b|[^\\w\\s-]|$)";
 const SOME_DATA = `(?:${KINDS}){0,6}(?:data|information|details)${END_OF_DATA}`;
@@ -170,7 +176,7 @@ const MAYBE = /\b(?:if|unless|before|after|until|once|whether|whenever|when|wher
 // Words that can turn a sentence around, or say that it is about something else.
 const DOUBT = /\b(?:say|says|said|tells?|claims?|claimed|promises?|promised|think|believe|assume|suggest|deny|denies|myth|lie|rumou?rs?|wrong|false|untrue|incorrect|imagine|hypothetical|examples?|exercise)\b/i;
 const OTHER = /\bnon-?personal\w*|\banonym\w+|\baggregated?\b|\bde-?identified\b|\bhow (?:we|your|they|it)\b|\babout our\b|\bwith you\b/i;
-const NEGATIVE = /\b(?:not|never|no|none|neither|nor|without|cannot|stops?|prevents?|prohibit\w*|forbid\w*|refus\w+|reject\w*|block\w*|disabl\w+|exclud\w+|avoid|unable|instead|rather|nobody|nothing|no-one)\b|n't\b/i;
+const NEGATIVE = /\b(?:not|never|no|none|neither|nor|without|cannot|stops?|prevents?|prohibit\w*|forbid\w*|refus\w+|reject\w*|block\w*|disabl\w+|exclud\w+|avoid|unable|instead|rather|nobody|nothing|no-one|remov\w+|delet\w+|filter\w*|hid(?:e|es|ing)|limit\w*|reduc\w+|protect\w*)\b|n't\b/i;
 
 // "We sell your data" and its denials.
 function byVerb(verb: string, others: string, data: string, reversed = false) {
@@ -188,12 +194,13 @@ function byVerb(verb: string, others: string, data: string, reversed = false) {
   };
 }
 
-// "We use ... for <topic>". `full` is what a plain no looks like after the verb.
-function byUse(uses: string, words: string, full: string) {
+// "We use ... for <topic>". `yes` and `full` are what a plain yes and a plain no
+// look like after the verb. `words` only name the topic.
+function byUse(uses: string, words: string, yes: string, full: string) {
   return (subject: string): Patterns => {
     const verbs = `${BEFORE}(?:${uses})${AFTER}`;
     return {
-      does: new RegExp(`\\b${subject} ${MODAL}${ADVERBS}${verbs} [^.;]{0,300}?\\b(?:${words})`, "i"),
+      does: new RegExp(`\\b${subject} ${MODAL}${ADVERBS}${verbs} (?:${yes})`, "i"),
       denies: new RegExp(`\\b${subject} ${NOT} ${ADVERBS}${verbs} [^.;]{0,120}?\\b(?:${words})`, "i"),
       deniesFully: new RegExp(`^${subject} ${NOT} ${verbs} (?:${full})${FULL_END}`, "i"),
     };
@@ -205,7 +212,9 @@ function soundOf(statement: Statement, patterns: Patterns): Sound {
   if (!statement.certain || text.length > MAX_SENTENCE || DOUBT.test(text)) return "unclear";
   const denial = patterns.denies.exec(text);
   if (denial) {
-    if (NEGATIVE.test(text.slice(0, denial.index))) return "unclear";
+    // Another claim beside the denial: we do not know which one counts.
+    const rest = text.slice(denial.index + denial[0].length);
+    if (NEGATIVE.test(text.slice(0, denial.index)) || patterns.does.test(rest)) return "unclear";
     return patterns.deniesFully.test(text) ? "no" : "limited";
   }
   if (!patterns.does.test(text) || NEGATIVE.test(text) || OTHER.test(text)) return "unclear";
@@ -217,6 +226,8 @@ function soundOf(statement: Statement, patterns: Patterns): Sound {
 const DATA = /\b(?:data|information|details|account|content|cookies?)\b/i;
 const ASKING = /\b(?:you|your|rights?|request|ask)\b/i;
 const COOKIE = /\bcookies?\b/i;
+// The data must be about the reader, not about the weather.
+const ABOUT_YOU = "(?=[^.;]{0,80}\\b(?:your|you|users?'?|personal|visitors?'?|customers?'?)\\b)";
 const USES = "use|uses|process|processes|collect|collects|receive|receives|share|shares|show|shows|serve|serves|deliver|delivers|display|displays|personali[sz]e|personali[sz]es";
 
 const PARTS: { title: string; topics: Topic[] }[] = [
@@ -227,7 +238,7 @@ const PARTS: { title: string; topics: Topic[] }[] = [
         title: "Collecting data",
         about: "What they write down about you or your device.",
         words: [/\b(?:collect\w*|gather\w*|obtain\w*|receiv\w+|record(?:s|ed|ing)?|logs?|logged|track(?:s|ed|ing)?)\b/i, DATA],
-        patterns: byVerb("collect|collects|gather|gathers|obtain|obtains", "receive|receives|record|records|log|logs", SOME_DATA, true),
+        patterns: byVerb("collect|collects|gather|gathers|obtain|obtains", "receive|receives|record|records|log|logs", `${SOME_DATA}(?! (?:about|on|from) (?!you\\b|your\\b|users?\\b|visitors?\\b|customers?\\b|people\\b|individuals?\\b))`, true),
       },
       {
         title: "Sharing data",
@@ -245,13 +256,13 @@ const PARTS: { title: string; topics: Topic[] }[] = [
         title: "Ads",
         about: "Data about you can decide which ads you see.",
         words: [/\b(?:advertis\w+|ads?|marketing)\b/i],
-        patterns: byUse(USES, "advertis(?:ing|ements?)|ads", `(?:any )?ads|${ALL_DATA} (?:for advertising|for ads|to show (?:you )?ads)`),
+        patterns: byUse(USES, "advertis(?:ing|ements?)|ads", `${ABOUT_YOU}[^.;]{0,120}? (?:to (?:show|serve|deliver|display|target|personali[sz]e|select|choose|tailor)|for) (?:you )?(?:[a-z-]+ ){0,3}(?:advertis(?:ing|ements?)|ads)\\b|(?:you )?(?:(?:personali[sz]ed|targeted|relevant|tailored|interest-based|third-party) ){0,2}(?:ads|advertisements)\\b`, `(?:any )?ads|${ALL_DATA} (?:for advertising|for ads|to show (?:you )?ads)`),
       },
       {
         title: "Training AI",
         about: "Your messages, pictures or habits can become learning material for a computer program.",
-        words: [/\b(?:artificial intelligence|machine learning|AI|(?:algorithmic|language) models?)\b/],
-        patterns: byUse("use|uses|process|processes|train|trains|develop|develops", "train(?:s|ing)?\\b[^.;]{0,80}?\\b(?:AI|artificial intelligence|machine learning|models?)", `${ALL_DATA} (?:to train|for training) (?:our |any )?(?:AI|machine learning|AI and machine learning)(?: models?| systems?)?`),
+        words: [/\b(?:artificial intelligence|machine learning|AI|(?:algorithmic|language) models?)\b/i],
+        patterns: byUse("use|uses|process|processes|train|trains|develop|develops", "train(?:s|ing)?\\b[^.;]{0,80}?\\b(?:AI|artificial intelligence|machine learning|models?)", `${ABOUT_YOU}[^.;]{0,120}? (?:to train|for training) (?:[a-z-]+ ){0,4}(?:AI|artificial intelligence|machine learning|models?)\\b`, `${ALL_DATA} (?:to train|for training) (?:our |any )?(?:AI|machine learning|AI and machine learning)(?: models?| systems?)?`),
       },
       {
         title: "Where you are",
@@ -281,7 +292,7 @@ const PARTS: { title: string; topics: Topic[] }[] = [
       {
         title: "How long they keep it",
         about: "Look for a number of days, months or years. “As long as necessary” is not a fixed time.",
-        words: [/\b(?:retain\w*|retention|keep|keeps|kept|stor(?:e|es|ed|ing)|delet\w+)\b/i, DATA, /\b(?:days?|weeks?|months?|years?|hours?|as long as|longer|period|indefinitely|necessary|needed|until)\b/i],
+        words: [/\bretain\w*|\bretention\b|^(?=.*\b(?:keep|keeps|kept|stor(?:e|es|ed|ing)|delet\w+)\b).*\b(?:days?|weeks?|months?|years?|hours?|as long as|longer|period|indefinitely|necessary|needed|until)\b/i, /\b(?:data|information|details|account|content|cookies?|records?|retention)\b/i],
       },
     ],
   },
@@ -292,7 +303,7 @@ const PARTS: { title: string; topics: Topic[] }[] = [
         title: "Using cookies",
         about: "Small notes that a site keeps in your browser.",
         words: [COOKIE],
-        patterns: byUse("use|uses|set|sets|place|places|store|stores", "cookies?", "(?:any )?cookies"),
+        patterns: byUse("use|uses|set|sets|place|places|store|stores", "cookies?", "(?:(?!(?:to|for|that|which|no|a|an|the|from|with|against)\\b)[a-z-]+(?:,|,? and|,? or)? ){0,4}cookies\\b", "(?:any )?cookies"),
       },
       {
         title: "Cookies for ads",
@@ -337,7 +348,7 @@ const PARTS: { title: string; topics: Topic[] }[] = [
       {
         title: "Consent",
         about: "Your yes. Where a company needs it, you can usually take it back.",
-        words: [/\b(?:consent|permission)\b/i, ASKING],
+        words: [/\b(?:consent|permission)\b/i],
       },
       {
         title: "Complaining",

@@ -139,6 +139,14 @@ function scanJs(source) {
   ) {
     findings.push("navigation");
   }
+  // Tabs and windows: only these uses. OPEN_PAGE and PAGE_MESSAGE are taken out before.
+  let rest = source;
+  for (const use of TAB_USES) rest = rest.split(use).join("null");
+  if (/\btabs\b|["'`]tabs["'`]/.test(rest.replace(/\/\/.*$/gm, ""))) findings.push("other use of tabs");
+  if (/\bwindows\s*(?:\?\.|\.|\[)|\.\s*windows\b|\{[^{}]*\bwindows\b[^{}]*\}\s*=|\bopenOptionsPage\b|\bnavigation\s*(?:\?\.|\.|\[)|\b(?:window|globalThis|self)\s*(?:\?\.)?\s*\.?\s*open\b|\{[^{}]*\bopen\b[^{}]*\}\s*=\s*(?:window|globalThis|self)/.test(source)) {
+    findings.push("window navigation");
+  }
+  if (/\bsendMessage\b(?!["'`]?\s*\]?\s*(?:\?\.)?\()/.test(source)) findings.push("sendMessage under another name");
   if (/\bhistory\s*\.\s*(?:pushState|replaceState|back|forward|go)\b/.test(source)) {
     findings.push("navigation");
   }
@@ -252,12 +260,22 @@ function scanCss(source) {
 
 // The only message to a page. The popup may send it once, in exactly this form.
 const PAGE_MESSAGE =
-  'browser.tabs.sendMessage(target.tabId, { type: "read-page", url: target.url }, { frameId: 0 })';
+  'browser.tabs.sendMessage(target.tabId, { type, url: target.url }, { frameId: 0 })';
+// The only way to open a page. The popup may do it in one place, in exactly this form.
+const OPEN_PAGE = "browser.tabs.create({ url: address })";
+const TAB_USES = [
+  "await browser.tabs.query({ active: true, currentWindow: true })",
+  "await browser.tabs.get(msg.tabId)",
+  "browser.tabs.onUpdated.addListener((tabId, info) => {",
+];
 
 function scanPopupJs(source) {
-  const parts = source.split(PAGE_MESSAGE);
+  const opened = source.split(OPEN_PAGE);
+  const parts = opened.join("null").split(PAGE_MESSAGE);
   const findings = scanJs(parts.join("null"));
   if (parts.length > 2) findings.push("second page message");
+  if (opened.length > 2) findings.push("second way to open a page");
+  if (opened.slice(0, -1).some((part) => /[\w$.]$/.test(part))) findings.push("other way to open a page");
   if (parts.slice(0, -1).some((part) => /[\w$.]$/.test(part))) findings.push("other page message");
   // Every other message goes to our own worker, written out in full.
   const rest = parts.join("null").split("browser.runtime.sendMessage({").join("null");
@@ -434,7 +452,7 @@ test("step 8a the reader runs in the top frame only and is a plain script", () =
     run_at: "document_idle",
   });
   assert.doesNotMatch(read("src/reader.js"), /^\s*(?:import|export)\b/m);
-  assert.doesNotMatch(read("src/reader.js"), /\bstorage\b|\bcookie/i);
+  assert.doesNotMatch(read("src/reader.js"), /\bstorage\b|\.\s*cookie|\[\s*["'`]cookie|cookieStore/i);
 });
 
 test("step 8a the scanner allows one exact page message, in the popup only", () => {
@@ -443,13 +461,45 @@ test("step 8a the scanner allows one exact page message, in the popup only", () 
   assert.deepEqual(scanShipped("src/popup.js", allowed), []);
   for (const [rel, source] of [
     ["src/popup.js", allowed + allowed],
-    ["src/popup.js", allowed.replace("read-page", "other")],
+    ["src/popup.js", allowed.replace("{ type,", "{ type, title,")],
     ["src/popup.js", allowed.replace("frameId: 0", "frameId: 1")],
     ["src/popup.js", allowed + 'browser.tabs.sendMessage(1, {});'],
     ["src/popup.js", allowed + 'browser.tabs["sendMessage"]({ a: 1 });'],
     ["src/popup.js", allowed + "(browser.tabs).sendMessage?.(22, {});"],
     ["src/popup.js", allowed + "const { sendMessage } = browser.tabs;"],
     ["src/popup.js", "await other" + PAGE_MESSAGE],
+    ["src/background.js", allowed],
+    ["src/reader.js", allowed],
+  ]) {
+    assert.notDeepEqual(scanShipped(rel, source), [], `${rel}: ${source}`);
+  }
+});
+
+test("step 8c the scanner allows one exact way to open a page, in the popup only", () => {
+  assert.equal(read("src/popup.js").split(OPEN_PAGE).length, 2, "opened in one place");
+  const allowed = `await ${OPEN_PAGE};`;
+  assert.deepEqual(scanShipped("src/popup.js", allowed), []);
+  for (const [rel, source] of [
+    ["src/popup.js", allowed + allowed],
+    ["src/popup.js", allowed.replace("address", "other")],
+    ["src/popup.js", "await other" + OPEN_PAGE],
+    ["src/popup.js", 'browser.tabs["create"]({ url })'],
+    ["src/popup.js", "const { create } = browser.tabs; create({ url })"],
+    ["src/popup.js", "browser.tabs.update(1, { url })"],
+    ["src/popup.js", "browser.tabs.duplicate(1)"],
+    ["src/popup.js", "browser.windows.create({ url })"],
+    ["src/popup.js", "window.open(url)"],
+    ["src/popup.js", "browser.tabs.move(1, { index: 0 })"],
+    ["src/popup.js", "const t = browser.tabs; t.create({ url })"],
+    ["src/popup.js", "const { create: go } = browser[\"tabs\"]; go({ url })"],
+    ["src/popup.js", "browser.tabs.connect(1)"],
+    ["src/popup.js", "const { create } = browser.windows; create({ url })"],
+    ["src/popup.js", "const { windows } = browser; windows.create({ url })"],
+    ["src/popup.js", "const go = window.open; go(url)"],
+    ["src/popup.js", "const { open: go } = window; go(url)"],
+    ["src/popup.js", "navigation.navigate(url)"],
+    ["src/background.js", "const s = browser.tabs.sendMessage; s(1, {})"],
+    ["src/background.js", "const send = browser.runtime.sendMessage; send({})"],
     ["src/background.js", allowed],
     ["src/reader.js", allowed],
   ]) {
@@ -776,6 +826,7 @@ async function loadPopup(tabsQuery) {
     status: makePopupElement(),
     "auto-reject": makePopupElement(),
     "read-page": makePopupElement(),
+    "find-pages": makePopupElement(),
     reading: makePopupElement(),
   };
   globalThis.document = {
