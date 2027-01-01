@@ -96,6 +96,11 @@
       buttons: ["#declineButton"],
       containers: [".coi-banner__wrapper"],
     },
+    {
+      id: "sourcepoint", // Its banner is the page of a frame.
+      buttons: [".sp_choice_type_13", ".sp_choice_type_REJECT_ALL", ".sp_choice_type_SE"],
+      containers: [".message-container"],
+    },
   ];
 
   // Unpaired CMP selectors may only use the strict path.
@@ -104,7 +109,6 @@
     "[data-tid='banner-decline']", // Termly
     ".t-declineAllButton",
     "[onclick*='declineAllCategories']",
-    ".sp_choice_type_REJECT_ALL", // Sourcepoint
     "button[title='Reject All']",
     "._brlbs-refuse-btn", // Borlabs
     "#cookiescript_reject", // CookieScript
@@ -158,6 +162,7 @@
     "deny",
     "disagree",
     "disagree and close",
+    "i do not agree",
     "continue without agreeing",
     "continue without accepting",
     "use necessary cookies only",
@@ -183,6 +188,40 @@
     "continua senza accettare",
     "すべて拒否",
   ]);
+
+  // A button that says itself that it refuses cookies: "Reject optional cookies".
+  // The whole label must match, so "Reject all cookies and subscribe" does not.
+  const COOKIE_REJECT_LABEL = new RegExp(
+    "^(?:" +
+      [
+        "(?:reject|decline|refuse|deny)(?: all)?(?: (?:optional|additional|non-essential|non-necessary|unnecessary))? cookies",
+        "(?:use )?only (?:strictly )?(?:essential|necessary) cookies",
+        "(?:use )?(?:strictly )?(?:essential|necessary) cookies only",
+        "(?:rejeitar|recusar)(?: todos)?(?: os)? cookies(?: (?:opcionais|não essenciais|não necessários))?",
+        "(?:apenas|só|somente) cookies (?:essenciais|necessários)",
+        "(?:rechazar|denegar)(?: todas)?(?: las)? cookies(?: (?:opcionales|no esenciales|no necesarias))?",
+        "s[oó]lo cookies (?:esenciales|necesarias)",
+        "(?:refuser|rejeter)(?: tous)?(?: les)? cookies(?: (?:optionnels|non essentiels|non nécessaires))?",
+        "(?:alle |optionale )?cookies ablehnen",
+        "nur (?:notwendige|essenzielle|erforderliche) cookies",
+        "rifiuta(?: tutti)?(?: i)? cookie(?: (?:opzionali|non necessari))?",
+        "solo cookie (?:necessari|essenziali)",
+      ].join("|") +
+      ")$"
+  );
+  // Here refusing can cost money or start a subscription. Compared without accents.
+  const PAID = new RegExp(
+    "subscri|suscri|subscrev|assinar|assinatura|abon[an]|abbona|ad-lite|[€£$¥]|\\b(?:" +
+      [
+        "eur|euros?|usd|dollars?|gbp|pounds?|cents?|reais|prices?|costs?|fees?|pay|paying|paid|premium",
+        "preco|precos|precio|precios|prix|preis|preise|prezzo|prezzi",
+        "pag(?:a|ar|are|o|amento)|payer|payant\\w*|bezahl\\w*|kostenpflichtig\\w*",
+        "per month|a month|monthly|mensal|mensual|mensuel\\w*|monatlich\\w*|mensile",
+        "ad-free|without (?:ads|adverts|advertising)|sem (?:anuncios|publicidade)|sin (?:anuncios|publicidad)",
+        "sans publicite|ohne werbung|werbefrei\\w*|senza pubblicita",
+      ].join("|") +
+      ")\\b"
+  );
 
   const ACCEPT_VETO =
     /accept|agree|allow|got it|aceitar|aceito|permitir|concordo|aceptar|accepter|autoriser|akzeptieren|zustimmen|accetta|enable|sounds good|允许所有|すべて同意|(?:^|[^a-z])ok(?:$|[^a-z])/i;
@@ -834,6 +873,7 @@
     return (text.replace(/’/g, "'").match(/\p{L}[\p{L}\p{N}'-]*/gu) || []).every((word) => BANNER_TEXT.has(word.replace(/['-]+$/, "")));
   }
 
+  const USES_COOKIES = /\b(?:we|(?:our|this) (?:web)?site) uses? cookies\b/;
   const OTHER_SUBJECT =
     /\b(?:payments?|orders|messages?|subscriptions?|newsletters?|accounts?|purchases?|deliver\w*|comments?|calls?|passwords?|edits?|photos?|documents?)\b/;
   // A dialog about these is never a cookie banner, also not in a sentence with "cookies".
@@ -867,7 +907,7 @@
         const text = normalizeText(sentence);
         if (!/\p{L}/u.test(text)) continue;
         if (asksForSomethingElse(text) || OTHER_DECISION.test(text)) return false;
-        if (hasPhrase(text, "we use cookies")) found = true;
+        if (USES_COOKIES.test(text)) found = true;
         else if (COOKIE_TOPIC.test(text)) continue;
         else if (!found || text.includes("?") || !isBannerSentence(text) || OTHER_SUBJECT.test(text)) return false;
       }
@@ -976,7 +1016,7 @@
           if (subtreeMatches(node, (part) => isHeading(part) && OTHER_DECISION.test(normalizeText(shownText(part))))) return false;
           const name = referencedText(node, "aria-labelledby");
           if (name === null || OTHER_DECISION.test(`${normalizeText(attr(node, "aria-label"))} ${name}`)) return false;
-          if (!isVendorText(node)) return false;
+          if (!isVendorText(node) || namesPrice(node)) return false;
           paired = true;
         }
       }
@@ -990,8 +1030,20 @@
     if (!checkControl(el, true)) return false;
     const norm = getLabel(el);
     if (!norm) return false;
-    if (VENDOR_REJECT_LABELS.has(norm)) return true;
+    if (VENDOR_REJECT_LABELS.has(norm) || COOKIE_REJECT_LABEL.test(norm)) return !mayCostMoney(el);
     if (ACCEPT_VETO.test(norm)) return false;
+    return false;
+  }
+
+  function namesPrice(part: PageElement): boolean {
+    return PAID.test(normalizeText(shownText(part)).normalize("NFD").replace(/\p{M}/gu, ""));
+  }
+
+  // Looks at the banner and at every dialog or fixed layer around it, not at the page.
+  function mayCostMoney(el: PageElement): boolean {
+    for (let node = parentOf(el); node; node = parentOf(node)) {
+      if (isElement(node) && boundaryFlags(node) && namesPrice(node)) return true;
+    }
     return false;
   }
 
@@ -1001,9 +1053,12 @@
     const norm = getLabel(el);
     if (!norm) return false;
     if (ACCEPT_VETO.test(norm)) return false;
-    if (!STRICT_REJECT_LABELS.has(norm)) return false;
+    const namesCookies = COOKIE_REJECT_LABEL.test(norm);
+    if (!namesCookies && !STRICT_REJECT_LABELS.has(norm)) return false;
     if (!checkControl(el, false)) return false;
-    return hasStrictBannerEvidence(el);
+    if (mayCostMoney(el)) return false;
+    // Such a button names cookies itself: it needs a banner, but no check of the words around it.
+    return namesCookies ? Boolean(findBoundary(el)) : hasStrictBannerEvidence(el);
   }
 
   function collectCandidates(): Candidate[] {

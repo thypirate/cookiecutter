@@ -322,13 +322,19 @@ popup using two paths that share one safety check:
 1. **Vendor path** — for a button that matches a paired vendor selector, walk
    up (across open shadow hosts, through dialogs and panels) to that vendor's
    own container. The whole label must be a known reject label in the vendor
-   table; accept labels are vetoed. A listed vendor selector that fails its
-   container or label check never falls back to the strict path.
+   table or a label from `COOKIE_REJECT_LABEL`; accept labels are vetoed. The
+   price check in point 3 counts here too.
+   Sourcepoint's banner is the page of a frame, so its container is
+   `.message-container`. A listed vendor selector that fails its container or
+   label check never falls back to the strict path.
 2. **Strict path** — for unpaired selectors and ordinary controls, require the
-   whole visible label to be an allowed English reject label and require banner
-   evidence inside the nearest dialog, fixed panel or curated HIDE container.
-   Generic dialogs and fixed panels also need a visible Accept all / Accept all
-   cookies choice in the same panel. An empty rendered `innerText` stays empty.
+   whole visible label to be an allowed English reject label. A whole label
+   that refuses cookies by name (`COOKIE_REJECT_LABEL`) needs a dialog, fixed or
+   known container, but no check of the text around it. All
+   other labels require banner evidence inside the nearest dialog, fixed panel
+   or curated HIDE container. Generic dialogs and fixed panels also need a
+   visible Accept all / Accept all cookies choice in the same panel. An empty
+   rendered `innerText` stays empty.
    Labels with conflicting title/ARIA, or unresolved label references, are
    skipped. So is a button when a part inside it has another `alt`, `title` or
    `aria-label`, a slot, a shadow root or an `aria-labelledby`, when the style
@@ -346,7 +352,8 @@ popup using two paths that share one safety check:
    sentence must be about that too, or use a word that cookie banners have
    (`BANNER_WORDS`), have no word outside the list `BANNER_TEXT`, and name no
    other subject (`OTHER_SUBJECT`). Words such as
-   “data” or “site” alone do not count. Requests, invitations, bookings and the
+   “data” or “site” alone do not count. "Our/this site uses cookies" counts
+   like "we use cookies". Requests, invitations, bookings and the
    like (`OTHER_DECISION`) always stop the click, also beside “cookies” and, in a
    heading or name, in a vendor's own container. If that container has words
    beside its controls, one must be about cookies, privacy or consent
@@ -359,7 +366,10 @@ popup using two paths that share one safety check:
    native buttons or `input[type=button]` without a form owner (only a paired
    vendor control may be a link, with no href or a same-page `#`), visible,
    enabled, not inert, on-screen and not nested interactive. A label that it can
-   read as accept is never clicked. An element without a `click()` method, such
+   read as accept is never clicked. Nothing is clicked when the vendor's
+   container, or any dialog, fixed layer or known container around the button,
+   shows words for a price or a subscription (`PAID`, six languages, accents
+   ignored). An element without a `click()` method, such
    as an SVG link, is left alone, so its banner can still be hidden.
 4. **Hide fallback** — after 8 seconds of visible time, hide known banner
    containers — the curated CMP list plus the ~7,700 EasyList Cookie List

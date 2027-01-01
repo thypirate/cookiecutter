@@ -3293,3 +3293,105 @@ test("step 9a review page text in a reused banner class stays", () => {
     box(h("p", {}, "We use cookies for many things. ".repeat(20)), button("Accept all")),
   ]) assert.equal(hiddenAfterWait([match], match), true, match.textContent.slice(0, 60));
 });
+
+// ── Step 9c: buttons of real sites ──────────────────────────────────────────
+const clicksIn = (attrs, ...inside) => {
+  const doc = makeDocument({ bodyChildren: [h("div", attrs, ...inside)] });
+  runContentScript(doc).advance(1000);
+  return totalClicks(doc);
+};
+const FIXED = { style: { position: "fixed" } };
+const button = (text, options = {}) => h("button", options, text);
+
+test("step 9c a button that refuses cookies by name is clicked, whatever the banner says", () => {
+  for (const label of [
+    "Reject optional cookies", "Reject all cookies", "Decline cookies", "Refuse non-essential cookies", "ESSENTIAL COOKIES ONLY",
+    "Use only strictly necessary cookies", "Rejeitar todos os cookies", "Recusar cookies opcionais", "Apenas cookies necessários",
+    "Rechazar todas las cookies", "Solo cookies necesarias", "Refuser les cookies", "Refuser tous les cookies", "Alle Cookies ablehnen",
+    "Nur notwendige Cookies", "Rifiuta tutti i cookie", "Solo cookie necessari",
+  ]) {
+    assert.equal(clicksIn(FIXED, h("h2", {}, "Your privacy, your choice"), h("p", {}, "Some third parties are outside of Europe, with varying standards."), button("Accept"), button(label)), 1, label);
+  }
+});
+
+test("step 9c a label with other words is not such a button", () => {
+  for (const label of [
+    "Reject all cookies and subscribe", "Reject all and subscribe", "Accept only essential cookies", "Essential cookies", "Reject cookie recipe",
+    "Do not reject cookies", "Reject all cookies?", "Cookies", "Reject cookies and close account", "Manage optional cookies",
+  ]) assert.equal(clicksIn(FIXED, h("p", {}, "We use cookies."), button("Accept all"), button(label)), 0, label);
+});
+
+test("step 9c a button that refuses cookies stays when refusing costs money", () => {
+  for (const text of ["Or subscribe to read without ads.", "Read without ads for €5.", "$3 each week", "Abonnez-vous pour refuser.", "Ad-Lite costs 5 EUR per month.", "Assinar sem anúncios", "Pay to reject"]) {
+    assert.equal(clicksIn(FIXED, h("p", {}, "We use cookies."), h("p", {}, text), button("Reject all cookies")), 0, text);
+    assert.equal(clicksIn({ id: "onetrust-consent-sdk" }, h("p", {}, "We use cookies."), h("p", {}, text), button("Reject all", { id: "onetrust-reject-all-handler" })), 0, "vendor: " + text);
+  }
+  assert.equal(clicksIn(FIXED, h("p", {}, "We use cookies."), button("Subscribe instead"), button("Reject all cookies")), 0, "a button names it");
+});
+
+test("step 9c a price in words, in six languages, stops every click", () => {
+  const texts = [
+    "Read without ads for 5 euros.", "Ad-free at a small price.", "Only 3 dollars.", "Go premium to refuse.", "Billed monthly.",
+    "Sem anúncios por apenas 5 reais.", "Navegue sem publicidade.", "Suscríbete para leer más.", "Abónate ahora.", "Un precio pequeño.",
+    "Naviguez sans publicité.", "Un petit prix.", "Für nur 5 Euro im Monat.", "Jetzt werbefrei lesen.", "Monatlich kündbar.",
+    "Solo 5 euro al mese.", "Leggi senza pubblicità.",
+  ];
+  for (const text of texts) {
+    const copy = [h("p", {}, "We use cookies."), h("p", {}, text), button("Accept all")];
+    assert.equal(clicksIn(FIXED, ...copy, button("Reject all cookies")), 0, "cookie label: " + text);
+    assert.equal(clicksIn({ id: "onetrust-consent-sdk" }, ...copy, button("Reject all", { id: "onetrust-reject-all-handler" })), 0, "vendor: " + text);
+  }
+  assert.equal(clicksIn({ className: "cky-consent-container" }, h("p", {}, "We use cookies. Read without ads for 5 euros."), button("Accept all"), button("Reject all")), 0, "ordinary label");
+  assert.equal(clicksIn({ className: "cky-consent-container" }, h("p", {}, "We use cookies."), button("Accept all"), button("Reject all")), 1, "ordinary label, no price");
+  for (const text of ["We use cookies to measure European traffic.", "We use cookies to show ads and to keep our services free."]) {
+    assert.equal(clicksIn(FIXED, h("p", {}, text), button("Accept all"), button("Reject all cookies")), 1, text);
+  }
+});
+
+test("step 9c a price in a window around the banner stops the click", () => {
+  const offer = h("p", {}, "Read without ads for 5 euros.");
+  const plain = h("p", {}, "Welcome back.");
+  const own = () => h("div", FIXED, h("p", {}, "We use cookies."), button("Accept all"), button("Reject all cookies"));
+  const vendor = () => h("div", { id: "onetrust-consent-sdk" }, h("p", {}, "We use cookies."), button("Reject all", { id: "onetrust-reject-all-handler" }));
+  for (const [name, banner] of [["own", own], ["vendor", vendor]]) {
+    assert.equal(clicksIn({ attrs: { role: "dialog" } }, offer, banner()), 0, name);
+    assert.equal(clicksIn(FIXED, offer, banner()), 0, name);
+    assert.equal(clicksIn({}, offer, banner()), 1, name + ": a price in the page itself");
+  }
+  assert.equal(clicksIn(FIXED, plain, own()), 1, "no price");
+  for (const banner of [own, vendor]) {
+    const doc = makeDocument({ bodyChildren: [h("p", {}, "TV for 5 euros a month"), banner()] });
+    doc.body.computedStyle = { ...doc.body.computedStyle, position: "fixed" };
+    runContentScript(doc).advance(1000);
+    assert.equal(totalClicks(doc), 1, "the whole page is fixed");
+  }
+});
+
+test("step 9c a button that refuses cookies must be in a banner, seen and no link", () => {
+  const copy = h("p", {}, "We use cookies.");
+  assert.equal(clicksIn({}, copy, button("Reject all cookies")), 0, "in the page");
+  assert.equal(clicksIn(FIXED, copy, h("a", { attrs: { href: "#" } }, "Reject all cookies")), 0, "link");
+  assert.equal(clicksIn(FIXED, copy, button("Reject all cookies", { attrs: { "aria-label": "Accept all cookies" } })), 0, "other label");
+  assert.equal(clicksIn(FIXED, copy, button("Reject all cookies", { style: { opacity: "0.1" } })), 0, "faded");
+  assert.equal(clicksIn(FIXED, copy, button("Reject all cookies"), button("Reject optional cookies")), 0, "two choices");
+});
+
+test("step 9c the banner of a Sourcepoint frame is rejected", () => {
+  const frame = (label, type, text = "We and our 62 partners use cookies and similar technologies.") =>
+    clicksIn({ className: "message-container" }, h("div", { id: "notice" }, h("p", {}, text), button("I agree", { className: "sp_choice_type_11" }), button(label, { className: type, attrs: { title: label, "aria-label": label } })));
+  assert.equal(frame("I do not agree", "sp_choice_type_13"), 1);
+  assert.equal(frame("Reject all", "sp_choice_type_REJECT_ALL"), 1);
+  assert.equal(frame("Essential cookies only", "sp_choice_type_SE"), 1);
+  assert.equal(frame("Reject all and subscribe", "sp_choice_type_13"), 0);
+  assert.equal(frame("More options", "sp_choice_type_12"), 0);
+  assert.equal(frame("Save and exit", "sp_choice_type_SE"), 0);
+  assert.equal(frame("I do not agree", "sp_choice_type_13", "Do you agree to meet Anna?"), 0, "no cookies");
+  assert.equal(frame("I do not agree", "sp_choice_type_13", "We use cookies. Read without ads for 5 euros."), 0, "a price");
+  assert.equal(clicksIn(FIXED, h("p", {}, "We use cookies."), button("Accept all"), button("I do not agree")), 0, "no Sourcepoint");
+});
+
+test("step 9c this website uses cookies counts like we use cookies", () => {
+  const ask = (text) => clicksIn(FIXED, h("h3", {}, "We care about your privacy"), h("p", {}, text), button("Accept all"), button("Reject all"));
+  for (const text of ["This website uses cookies that are needed for the site to work properly.", "Our site uses cookies."]) assert.equal(ask(text), 1, text);
+  for (const text of ["Anna uses cookies.", "This website needs your answer.", "This website uses cookies. Do you want to cancel the order?"]) assert.equal(ask(text), 0, text);
+});

@@ -9,9 +9,10 @@ It is for people who care about privacy and are tired of cookie banners and popu
 - Lets you allow or refuse cookies by category.
 - Deletes tracking cookies it recognises. Analytics, advertising and social
   cookies are refused from the start, and you can change that for each site.
-- Rejects cookie banners when it finds a clear reject choice. Otherwise it hides
-  banners it knows after 8 seconds, if they float over the page, or if they are
-  about cookies and have an answer button. You can switch this off.
+- Rejects cookie banners when it finds a clear reject choice, for example a
+  button that says "Reject optional cookies". Otherwise it hides banners it
+  knows after 8 seconds, if they float over the page, or if they are about
+  cookies and have an answer button. You can switch this off.
 - Warns you before deleting a cookie it only guesses about or does not know.
 - Sorts an English privacy or cookie policy by topic when you press "Explain
   this page". It shows the sentences, says how they sound ("sounds like yes",
@@ -25,12 +26,11 @@ It is for people who care about privacy and are tired of cookie banners and popu
 - "Follow" keeps a copy of an explained policy on your device, so that it can
   show what changed. Open the policy later and press "Explain this page": you
   see the changed, new and missing sentences. "Save this version" keeps the new
-  text and the one before it, never more than two. A page cannot be followed
-  when its address has
-  a query (a part after "?"), or looks like it has a session, a mail address or
-  a code. Check the address before you press "Follow": a name in it is saved
-  too. "What is saved here" lists the policies you follow; each one has an
-  "Open" button. There you can
+  text and the one before it, never more than two.
+- A page cannot be followed when its address has a query (a part after "?"),
+  or looks like it has a session, a mail address or a code. Check the address
+  before you press "Follow": a name in it is saved too. "What is saved here"
+  lists the policies you follow; each one has an "Open" button. There you can
   unfollow one or delete everything The Platter has saved. That deletes no
   cookies now. After it the standard answers count again, so tracking cookies
   can be deleted later.
@@ -43,6 +43,9 @@ It is for people who care about privacy and are tired of cookie banners and popu
 - It never clicks a button it can read as "Accept". When a button or banner is
   unclear, for example with a picture inside the button, it leaves it alone. So
   some banners stay open.
+- It does not reject a banner when it sees words for a subscription or a price,
+  because refusing could cost money there. It knows common words in English,
+  Portuguese, Spanish, French, German and Italian.
 - It does not read or send cookie values.
 - It does not block network requests.
 - Necessary cookies always stay.
@@ -63,9 +66,9 @@ npm run build
 Open your browser's extensions page, turn on Developer mode, choose "Load
 unpacked" and select `dist/`.
 
-The Platter is an early 0.2.1 release. It has not been tried on many real
-sites yet, so use it first in a separate browser profile. Firefox is not
-supported yet.
+The Platter is an early 0.3.0 release. In a test on twelve real sites with a
+cookie banner it rejected six and hid one. The others stayed open, so use it
+first in a separate browser profile. Firefox is not supported yet.
 
 ## Known limits
 

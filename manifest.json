@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "minimum_chrome_version": "130",
   "name": "The Platter",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "See which cookies a site sets, what each one is for in plain language, approve or refuse them by category, and auto-reject cookie banners and privacy notices.",
   "permissions": ["cookies", "storage"],
   "host_permissions": ["<all_urls>"],
