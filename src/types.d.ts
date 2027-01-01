@@ -18,7 +18,6 @@ type Classification = {
   intrusive: boolean;
   source: Source;
   inferred: boolean;
-  ai?: boolean;
 };
 
 type DecisionInfo = Omit<Classification, "source" | "inferred"> & {

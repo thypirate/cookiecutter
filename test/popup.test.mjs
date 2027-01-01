@@ -3163,7 +3163,32 @@ test("step 5a round 2: agreeing Allow on empty Analytics in store 8", async () =
 test("show the actual guessed description for analytics too", async()=>{
    const e=await loadPopup({cookies:[baseCookie("cheap_shipping",".example.com")]});
    const row=byClass(sectionFor(e,"Analytics"),"cookie")[0];
-   assert.equal(byClass(row,"desc")[0].textContent,"Our guess from the name: Product-analytics platform.");
+   assert.equal(byClass(row,"desc")[0].textContent,"Our guess from the name: It may study how people use the site.");
+});
+
+test("step 6a each cookie shows what it does, who it is from and how long it stays", async () => {
+  const soon = baseCookie("_ga", ".example.com", { session: false, expirationDate: Date.now() / 1000 + 10 * 86400 });
+  const odd = baseCookie("madeUpName", ".example.com", { session: true });
+  for (const made of [soon, odd]) {
+    Object.defineProperty(made, "value", {
+      enumerable: true,
+      get() {
+        throw new Error("cookie value must not be read");
+      },
+    });
+  }
+  const elements = await loadPopup({ cookies: [soon, odd] });
+  const analytics = sectionFor(elements, "Analytics");
+  const known = byClass(analytics, "cookie")[0];
+  assert.deepEqual(known.children.map((line) => line.className), ["name", "scope", "desc", "owner", "stays"]);
+  assert.match(byClass(known, "desc")[0].textContent, /^Google Analytics — recognises your browser/);
+  assert.equal(byClass(known, "owner")[0].textContent, "🏢 Google LLC");
+  assert.match(byClass(known, "stays")[0].textContent, /^Stays until .* \(about 10 days\), unless/);
+  assert.match(byClass(analytics, "category-blurb")[0].textContent, /come back\. If you refuse: the site may count you/);
+  const unknown = byClass(sectionFor(elements, "Unidentified"), "cookie")[0];
+  assert.deepEqual(unknown.children.map((line) => line.className), ["name", "scope", "desc", "stays"]);
+  assert.equal(byClass(unknown, "desc")[0].textContent, "We don’t know what this does. It stays unless you refuse it.");
+  assert.match(byClass(unknown, "stays")[0].textContent, /^Stays until you close the browser, or longer/);
 });
 
 // ── Step 8a: read this page ─────────────────────────────────────────────────

@@ -84,7 +84,7 @@ dependency.
 Turns a raw cookie into a human explanation. It exports:
 
 - **`CATEGORIES`** — the six buckets, each with a `label`, a plain-language
-  `blurb`, and an `intrusive` flag:
+  `blurb`, what refusing does (`ifRefused`) and an `intrusive` flag:
 
   | Category | Intrusive? | Default |
   |----------|-----------|---------|
@@ -114,7 +114,7 @@ Turns a raw cookie into a human explanation. It exports:
      `.`, `:`, `-` and `_` separator rule, and framework cookies such as
      `.ASPXAUTH`, `.AspNetCore.*`, Drupal `SESS…`, Laravel `remember_…`,
      WordPress, Keycloak, OpenCart, PrestaShop, ColdFusion/Lucee, AWS load
-     balancer, Cognito and Auth0), and CSRF names, kept as necessary before
+     balancer, Cognito and Auth0), Cloudflare `__cf…` and CSRF names, kept as necessary before
      vendor or loose guesses.
   4. **Vendor rules** — confirmed case-sensitive whole-name patterns with
      narrow limits (Google Analytics/Ads including `__gads`, `__gpi`,
@@ -529,14 +529,13 @@ deleted. `onFollowedChange()` tells the popup when a policy was saved or deleted
 also by another popup. `deleteEverything()` clears all of `storage.local`, including answers
 and settings; after that the defaults count again.
 
-### `src/ai.ts` — disabled AI assist stub
-For cookies that land in `unknown`, this is a **stub**: `callModel()` returns
-`null`, so the extension works offline and the UI keeps the cautious
-"Unidentified" treatment.
-- `describeCookie({ name, domain })` — entry point, with an in-memory cache.
-- `buildPrompt()` — currently unused. It only formats the cookie name and
-  domain, never the cookie value.
-- No network call is present or configured.
+### `src/explain-cookie.ts` — one cookie in plain words
+`explainCookie(cookie, info, now)` takes a cookie and its `classify()` result and returns the
+lines that the popup shows. It decides nothing and never reads a value.
+- `does` — the description. A guess from the name starts with “Our guess from the name:”.
+- `from` — the company, with “Maybe” for a guess from the name, or `null`.
+- `stays` — until the browser closes, or the end date the browser has now. A site can renew a
+  cookie, so the text never promises that date. A missing or unusable date says that we do not know.
 
 ### `src/popup.{html,css,ts}` — the UI
 What you see when you click the toolbar icon.
@@ -563,12 +562,9 @@ What you see when you click the toolbar icon.
    saved value. A private or non-web page makes the box unknown.
    `shownNames` keeps only the names of cookies still in this list, never
    their values. Deleted cookies are not compared.
-4. `enrichUnknown()` — hand any `unknown` cookies to the AI placeholder (no-op
-   today).
-5. `render()` — one section per present category with a count, blurb, each
-   cookie's name, a scope line, description and `🏢 owner`. Name guesses prefix
-   the description with “Our guess from the name:” and a possible owner with
-   “🏢 Maybe”. The scope line says
+4. `render()` — one section per present category with a count, blurb, what
+   refusing does, and for each cookie its name, a scope line and the lines from
+   `explainCookie()`: description, `🏢 owner` and how long it stays. The scope line says
    whether the cookie is host-only or shared, adds a path restriction when one
    is present, and marks cookies kept separately by the browser. Necessary has
    no buttons and says **Always kept**. Other categories show **Allow/Refuse**

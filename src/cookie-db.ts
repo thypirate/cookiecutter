@@ -2,7 +2,7 @@
 //
 // Each classification returns:
 //   category  - one of CATEGORIES below
-//   desc      - one-line plain-language purpose
+//   desc      - one or two short sentences that anyone can understand
 //   owner     - the organization that sets it (or null if unknown)
 //   intrusive - whether the category is refused by default
 //
@@ -32,139 +32,145 @@ export const CATEGORIES = {
   necessary: {
     label: "Necessary",
     intrusive: false,
-    blurb: "Required for the site to work — login, security, bot protection and your consent choices.",
+    blurb: "Probably needed by the site: for signing in, for safety or to remember your cookie choices.",
+    ifRefused: "We never delete these. Without them you could be signed out, or the site could stop working.",
   },
   functional: {
     label: "Functional",
     intrusive: false,
-    blurb: "Remembers your preferences like language, theme or layout.",
+    blurb: "Remembers settings, such as your language.",
+    ifRefused: "If you refuse: the site may forget your settings.",
   },
   analytics: {
     label: "Analytics",
     intrusive: true,
-    blurb: "Measures how you use the site. Usually pseudonymous, but still tracking.",
+    blurb: "Measures how people use the site. Many of these recognise you when you come back.",
+    ifRefused: "If you refuse: the site may count you as a new visitor.",
   },
   advertising: {
     label: "Advertising",
     intrusive: true,
-    blurb: "Builds a profile of you across sites to target ads. The most intrusive kind.",
+    blurb: "Used for ads. Many of these can recognise you on different sites.",
+    ifRefused: "If you refuse: you still see ads, but they may fit you less.",
   },
   social: {
     label: "Social",
     intrusive: true,
-    blurb: "Set by social-network widgets, buttons and ad tags that can track you across the web.",
+    blurb: "From social networks, for example for videos, buttons or ads. They can recognise you on different sites.",
+    ifRefused: "If you refuse: videos, posts or buttons from social networks may not work as before.",
   },
   unknown: {
     label: "Unidentified",
     intrusive: false,
-    blurb: "We couldn't identify this cookie, so it stays unless you explicitly refuse it.",
+    blurb: "We don’t know what these do. They stay unless you refuse them.",
+    ifRefused: "If you refuse: something on this site may stop working.",
   },
-} satisfies Record<Category, { label: string; intrusive: boolean; blurb: string }>;
+} satisfies Record<Category, { label: string; intrusive: boolean; blurb: string; ifRefused: string }>;
 
 // Exact, well-known cookies. Keyed by exact name. { category, owner, desc }
 const KNOWN = {
   // --- Consent management platforms (these cookies store YOUR choices) ------
-  OptanonConsent: { category: "necessary", owner: "OneTrust, LLC", desc: "OneTrust — stores your cookie-consent choices." },
-  OptanonAlertBoxClosed: { category: "necessary", owner: "OneTrust, LLC", desc: "OneTrust — remembers you dismissed the consent banner." },
-  CookieConsent: { category: "necessary", owner: "Usercentrics GmbH (Cookiebot)", desc: "Cookiebot — stores your cookie-consent choices." },
-  usercentrics: { category: "necessary", owner: "Usercentrics GmbH", desc: "Usercentrics — stores your consent settings." },
-  didomi_token: { category: "necessary", owner: "Didomi SAS", desc: "Didomi — stores your consent token." },
-  euconsent_v2: { category: "necessary", owner: "IAB / CMP", desc: "IAB TCF — standardized consent string shared with ad vendors." },
-  "euconsent-v2": { category: "necessary", owner: "IAB / CMP", desc: "IAB TCF — standardized consent string shared with ad vendors." },
-  notice_behavior: { category: "necessary", owner: "TrustArc, Inc.", desc: "TrustArc — stores your consent behavior." },
-  notice_gdpr_prefs: { category: "necessary", owner: "TrustArc, Inc.", desc: "TrustArc — stores your GDPR preferences." },
-  cookieyes_consent: { category: "necessary", owner: "CookieYes Ltd", desc: "CookieYes — stores your consent choices." },
-  __cmpconsent: { category: "necessary", owner: "Quantcast", desc: "Quantcast Choice — stores your consent string." },
-  osano_consentmanager: { category: "necessary", owner: "Osano, Inc.", desc: "Osano — stores your cookie-consent choices." },
-  osano_consentmanager_uuid: { category: "necessary", owner: "Osano, Inc.", desc: "Osano — anonymous id tied to your consent record." },
-  CookieInformationConsent: { category: "necessary", owner: "Cookie Information A/S", desc: "Cookie Information — stores your consent choices." },
-  consentUUID: { category: "necessary", owner: "Sourcepoint, Inc.", desc: "Sourcepoint — identifier for your consent record." },
-  cp_consent: { category: "necessary", owner: "Consent Pro", desc: "Consent Pro (Webflow) — stores your cookie-consent choices." },
+  OptanonConsent: { category: "necessary", owner: "OneTrust, LLC", desc: "OneTrust — remembers your cookie choices (consent)." },
+  OptanonAlertBoxClosed: { category: "necessary", owner: "OneTrust, LLC", desc: "OneTrust — remembers that you closed the cookie banner." },
+  CookieConsent: { category: "necessary", owner: "Usercentrics GmbH (Cookiebot)", desc: "Cookiebot — remembers your cookie choices." },
+  usercentrics: { category: "necessary", owner: "Usercentrics GmbH", desc: "Usercentrics — remembers your cookie choices." },
+  didomi_token: { category: "necessary", owner: "Didomi SAS", desc: "Didomi — remembers your cookie choices." },
+  euconsent_v2: { category: "necessary", owner: "IAB / CMP", desc: "Holds your cookie choices in a standard format." },
+  "euconsent-v2": { category: "necessary", owner: "IAB / CMP", desc: "Holds your cookie choices in a standard format." },
+  notice_behavior: { category: "necessary", owner: "TrustArc, Inc.", desc: "TrustArc — part of the cookie banner." },
+  notice_gdpr_prefs: { category: "necessary", owner: "TrustArc, Inc.", desc: "TrustArc — remembers your cookie choices." },
+  cookieyes_consent: { category: "necessary", owner: "CookieYes Ltd", desc: "CookieYes — remembers your cookie choices." },
+  __cmpconsent: { category: "necessary", owner: "Quantcast", desc: "Quantcast Choice — remembers your cookie choices." },
+  osano_consentmanager: { category: "necessary", owner: "Osano, Inc.", desc: "Osano — remembers your cookie choices." },
+  osano_consentmanager_uuid: { category: "necessary", owner: "Osano, Inc.", desc: "Osano — a code that belongs to your saved cookie choices." },
+  CookieInformationConsent: { category: "necessary", owner: "Cookie Information A/S", desc: "Cookie Information — remembers your cookie choices." },
+  consentUUID: { category: "necessary", owner: "Sourcepoint, Inc.", desc: "Sourcepoint — a code that belongs to your saved cookie choices." },
+  cp_consent: { category: "necessary", owner: "Consent Pro", desc: "Consent Pro (Webflow) — remembers your cookie choices." },
 
   // --- Google ---------------------------------------------------------------
-  _ga: { category: "analytics", owner: "Google LLC", desc: "Google Analytics — distinguishes unique visitors." },
-  _gid: { category: "analytics", owner: "Google LLC", desc: "Google Analytics — distinguishes visitors for 24h." },
-  _gat: { category: "analytics", owner: "Google LLC", desc: "Google Analytics — throttles request rate." },
-  __utma: { category: "analytics", owner: "Google LLC", desc: "Google Analytics (legacy) — visitor/session tracking." },
-  _gcl_au: { category: "advertising", owner: "Google LLC", desc: "Google Ads — conversion tracking." },
-  _GRECAPTCHA: { category: "necessary", owner: "Google LLC", desc: "reCAPTCHA — bot protection." },
+  _ga: { category: "analytics", owner: "Google LLC", desc: "Google Analytics — recognises your browser, so that visits can be counted." },
+  _gid: { category: "analytics", owner: "Google LLC", desc: "Google Analytics — recognises your browser, so that visits can be counted." },
+  _gat: { category: "analytics", owner: "Google LLC", desc: "Google Analytics — limits how often it sends data." },
+  __utma: { category: "analytics", owner: "Google LLC", desc: "Google Analytics (old version) — recognises your browser and counts visits." },
+  _gcl_au: { category: "advertising", owner: "Google LLC", desc: "Google Ads — checks whether an ad led to a visit or a purchase." },
+  _GRECAPTCHA: { category: "necessary", owner: "Google LLC", desc: "Google reCAPTCHA — checks that you are a person, not a robot." },
   // Google account sign-in / session cookies — deleting these logs you out.
-  SID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — authenticated session." },
-  HSID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — session security." },
-  SSID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — session security." },
-  APISID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — session for Google APIs." },
-  SAPISID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — secure session for Google APIs." },
-  LSID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — account login state." },
-  SIDCC: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — protects against session tampering." },
-  __Secure_1PSID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — secure authenticated session." },
-  "__Secure-1PSID": { category: "necessary", owner: "Google LLC", desc: "Google sign-in — secure authenticated session." },
-  "__Secure-3PSID": { category: "necessary", owner: "Google LLC", desc: "Google sign-in — secure cross-site session." },
-  "__Secure-1PAPISID": { category: "necessary", owner: "Google LLC", desc: "Google sign-in — secure API session." },
-  "__Secure-3PAPISID": { category: "necessary", owner: "Google LLC", desc: "Google sign-in — secure cross-site API session." },
-  "__Host-GAPS": { category: "necessary", owner: "Google LLC", desc: "Google sign-in — account session integrity." },
+  SID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — keeps you signed in." },
+  HSID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — helps keep your sign-in safe." },
+  SSID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — helps keep your sign-in safe." },
+  APISID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — keeps you signed in to Google services." },
+  SAPISID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — keeps you signed in to Google services." },
+  LSID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — keeps you signed in." },
+  SIDCC: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — helps keep your sign-in safe." },
+  __Secure_1PSID: { category: "necessary", owner: "Google LLC", desc: "Google sign-in — keeps you signed in." },
+  "__Secure-1PSID": { category: "necessary", owner: "Google LLC", desc: "Google sign-in — keeps you signed in." },
+  "__Secure-3PSID": { category: "necessary", owner: "Google LLC", desc: "Google sign-in — also works inside other sites. Google may use it there for ads." },
+  "__Secure-1PAPISID": { category: "necessary", owner: "Google LLC", desc: "Google sign-in — keeps you signed in to Google services." },
+  "__Secure-3PAPISID": { category: "necessary", owner: "Google LLC", desc: "Google sign-in — also works inside other sites. Google may use it there for ads." },
+  "__Host-GAPS": { category: "necessary", owner: "Google LLC", desc: "Google sign-in — helps keep your sign-in safe." },
 
   // --- Microsoft account / Entra (Azure AD) sign-in -------------------------
-  ESTSAUTH: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — authenticated session." },
+  ESTSAUTH: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — keeps you signed in." },
   ESTSAUTHPERSISTENT: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — keeps you signed in." },
-  ESTSAUTHLIGHT: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — lightweight session reference." },
-  ESTSSC: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — session continuation." },
-  SignInStateCookie: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — current sign-in state." },
-  stsservicecookie: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — auth service routing." },
-  buid: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — browser id used during the auth flow." },
-  MSPAuth: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft account — authentication token." },
-  MSPProf: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft account — profile/session." },
-  RPSSecAuth: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft account — secure authentication." },
-  PPLState: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft account — sign-in state." },
+  ESTSAUTHLIGHT: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — part of your sign-in." },
+  ESTSSC: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — part of your sign-in." },
+  SignInStateCookie: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — remembers whether you are signed in." },
+  stsservicecookie: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — part of your sign-in." },
+  buid: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft sign-in — recognises your browser while you sign in." },
+  MSPAuth: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft account — keeps you signed in." },
+  MSPProf: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft account — part of your sign-in." },
+  RPSSecAuth: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft account — keeps you signed in." },
+  PPLState: { category: "necessary", owner: "Microsoft Corporation", desc: "Microsoft account — remembers whether you are signed in." },
 
   // --- GitHub sign-in -------------------------------------------------------
-  user_session: { category: "necessary", owner: "GitHub, Inc.", desc: "GitHub sign-in — your authenticated session." },
-  "__Host-user_session_same_site": { category: "necessary", owner: "GitHub, Inc.", desc: "GitHub sign-in — same-site session." },
-  logged_in: { category: "necessary", owner: "GitHub, Inc.", desc: "GitHub — indicates you are signed in." },
-  dotcom_user: { category: "necessary", owner: "GitHub, Inc.", desc: "GitHub — your signed-in username." },
-  _gh_sess: { category: "necessary", owner: "GitHub, Inc.", desc: "GitHub — session state." },
+  user_session: { category: "necessary", owner: "GitHub, Inc.", desc: "GitHub sign-in — keeps you signed in." },
+  "__Host-user_session_same_site": { category: "necessary", owner: "GitHub, Inc.", desc: "GitHub sign-in — part of your sign-in." },
+  logged_in: { category: "necessary", owner: "GitHub, Inc.", desc: "GitHub — remembers whether you are signed in." },
+  dotcom_user: { category: "necessary", owner: "GitHub, Inc.", desc: "GitHub — your user name while you are signed in." },
+  _gh_sess: { category: "necessary", owner: "GitHub, Inc.", desc: "GitHub — remembers your current visit." },
 
-  VISITOR_INFO1_LIVE: { category: "social", owner: "Google LLC", desc: "YouTube — estimates bandwidth and tracks embedded views." },
+  VISITOR_INFO1_LIVE: { category: "social", owner: "Google LLC", desc: "YouTube — estimates your connection speed and measures video views." },
 
   // --- Meta -----------------------------------------------------------------
-  _fbp: { category: "advertising", owner: "Meta Platforms, Inc.", desc: "Meta Pixel — tracks visits across sites for ad targeting." },
+  _fbp: { category: "advertising", owner: "Meta Platforms, Inc.", desc: "Meta Pixel (Facebook) — recognises your browser, to measure and target ads." },
 
   // --- Microsoft ------------------------------------------------------------
-  _clck: { category: "analytics", owner: "Microsoft Corporation", desc: "Microsoft Clarity — persists a session/user id for analytics." },
-  _clsk: { category: "analytics", owner: "Microsoft Corporation", desc: "Microsoft Clarity — connects pageviews within a session." },
-  MUID: { category: "advertising", owner: "Microsoft Corporation", desc: "Microsoft — unique user id for advertising and analytics." },
+  _clck: { category: "analytics", owner: "Microsoft Corporation", desc: "Microsoft Clarity — recognises your browser, to study how people use the site." },
+  _clsk: { category: "analytics", owner: "Microsoft Corporation", desc: "Microsoft Clarity — joins the pages you open into one visit." },
+  MUID: { category: "advertising", owner: "Microsoft Corporation", desc: "Microsoft — recognises your browser, for ads and statistics." },
 
   // --- LinkedIn -------------------------------------------------------------
-  UserMatchHistory: { category: "advertising", owner: "LinkedIn Corporation", desc: "LinkedIn Insight — ad-targeting sync." },
-  AnalyticsSyncHistory: { category: "advertising", owner: "LinkedIn Corporation", desc: "LinkedIn Insight — analytics sync." },
+  UserMatchHistory: { category: "advertising", owner: "LinkedIn Corporation", desc: "LinkedIn — helps recognise you for ads." },
+  AnalyticsSyncHistory: { category: "advertising", owner: "LinkedIn Corporation", desc: "LinkedIn — helps recognise you for statistics." },
 
   // --- TikTok ---------------------------------------------------------------
-  _ttp: { category: "advertising", owner: "TikTok / ByteDance Ltd.", desc: "TikTok Pixel — conversion and ad tracking." },
-  ttwid: { category: "advertising", owner: "TikTok / ByteDance Ltd.", desc: "TikTok — tracks visits for advertising." },
+  _ttp: { category: "advertising", owner: "TikTok / ByteDance Ltd.", desc: "TikTok — recognises your browser, to measure and target ads." },
+  ttwid: { category: "advertising", owner: "TikTok / ByteDance Ltd.", desc: "TikTok — recognises your browser, for ads." },
 
   // --- Cloudflare -----------------------------------------------------------
-  __cf_bm: { category: "necessary", owner: "Cloudflare, Inc.", desc: "Cloudflare — bot management; tells humans from bots." },
-  cf_clearance: { category: "necessary", owner: "Cloudflare, Inc.", desc: "Cloudflare — stores that you passed a security challenge." },
-  __cflb: { category: "necessary", owner: "Cloudflare, Inc.", desc: "Cloudflare — load-balancer session affinity." },
+  __cf_bm: { category: "necessary", owner: "Cloudflare, Inc.", desc: "Cloudflare — helps tell people from robots." },
+  cf_clearance: { category: "necessary", owner: "Cloudflare, Inc.", desc: "Cloudflare — remembers that you passed a security check." },
+  __cflb: { category: "necessary", owner: "Cloudflare, Inc.", desc: "Cloudflare — keeps you on the same server during your visit." },
 
   // --- Hotjar ---------------------------------------------------------------
-  _hjSessionUser: { category: "analytics", owner: "Hotjar Ltd.", desc: "Hotjar — persistent user id for session recording/heatmaps." },
-  _hjid: { category: "analytics", owner: "Hotjar Ltd.", desc: "Hotjar — assigns a unique id for analytics." },
+  _hjSessionUser: { category: "analytics", owner: "Hotjar Ltd.", desc: "Hotjar — recognises your browser, to record how people use the site." },
+  _hjid: { category: "analytics", owner: "Hotjar Ltd.", desc: "Hotjar — recognises your browser, for statistics." },
 
   // --- Other common third parties ------------------------------------------
-  __qca: { category: "advertising", owner: "Quantcast", desc: "Quantcast — audience measurement and advertising." },
-  vuid: { category: "analytics", owner: "Vimeo, Inc.", desc: "Vimeo — analytics for embedded videos." },
+  __qca: { category: "advertising", owner: "Quantcast", desc: "Quantcast — measures visitors and helps target ads." },
+  vuid: { category: "analytics", owner: "Vimeo, Inc.", desc: "Vimeo — statistics about the videos on a site." },
 
   // --- Generic necessary / functional --------------------------------------
-  csrftoken: { category: "necessary", owner: null, desc: "Security token that prevents cross-site request forgery." },
-  sessionid: { category: "necessary", owner: null, desc: "Keeps you logged in during your visit." },
-  XSRF_TOKEN: { category: "necessary", owner: null, desc: "Security token protecting form submissions." },
-  PHPSESSID: { category: "necessary", owner: null, desc: "Server session identifier — keeps your session state." },
-  "connect.sid": { category: "necessary", owner: null, desc: "Express session — likely keeps you signed in during your visit." },
-  JSESSIONID: { category: "necessary", owner: null, desc: "Java session — likely keeps you signed in during your visit." },
-  "ASP.NET_SessionId": { category: "necessary", owner: null, desc: "ASP.NET session — likely keeps you signed in during your visit." },
-  MoodleSession: { category: "necessary", owner: null, desc: "Moodle — likely keeps you logged in during your visit." },
-  remember_me: { category: "necessary", owner: null, desc: "Likely keeps you signed in between visits." },
-  woocommerce_items_in_cart: { category: "necessary", owner: null, desc: "WooCommerce — stores cart state." },
+  csrftoken: { category: "necessary", owner: null, desc: "Protects forms, so that another site cannot act in your name." },
+  sessionid: { category: "necessary", owner: null, desc: "Remembers your visit. It may keep you signed in." },
+  XSRF_TOKEN: { category: "necessary", owner: null, desc: "Protects forms, so that another site cannot act in your name." },
+  PHPSESSID: { category: "necessary", owner: null, desc: "Remembers your visit. It may keep you signed in." },
+  "connect.sid": { category: "necessary", owner: null, desc: "Remembers your visit. It may keep you signed in." },
+  JSESSIONID: { category: "necessary", owner: null, desc: "Remembers your visit. It may keep you signed in." },
+  "ASP.NET_SessionId": { category: "necessary", owner: null, desc: "Remembers your visit. It may keep you signed in." },
+  MoodleSession: { category: "necessary", owner: null, desc: "Moodle — remembers your visit. It may keep you signed in." },
+  remember_me: { category: "necessary", owner: null, desc: "It may keep you signed in between visits." },
+  woocommerce_items_in_cart: { category: "necessary", owner: null, desc: "WooCommerce — remembers whether something is in your shopping cart." },
 } satisfies Record<string, ClassificationRule>;
 
 // Scoped names only count on these hosts (exact or dot-boundary subdomain).
@@ -186,12 +192,12 @@ const SCOPED_EXACT = {
   IDE: {
     category: "advertising",
     owner: "Google LLC",
-    desc: "Google DoubleClick — measures and targets ads across sites.",
+    desc: "Google DoubleClick — measures ads and chooses them for you on different sites.",
   },
   test_cookie: {
     category: "functional",
     owner: "Google LLC",
-    desc: "DoubleClick — checks whether your browser accepts cookies.",
+    desc: "Google DoubleClick — checks whether your browser accepts cookies.",
   },
   li_at: {
     category: "necessary",
@@ -201,22 +207,22 @@ const SCOPED_EXACT = {
   bscookie: {
     category: "necessary",
     owner: "LinkedIn Corporation",
-    desc: "LinkedIn — remembers that two-factor login was passed.",
+    desc: "LinkedIn — remembers that you passed the two-step sign-in.",
   },
   bcookie: {
     category: "necessary",
     owner: "LinkedIn Corporation",
-    desc: "LinkedIn — identifies devices to detect abuse.",
+    desc: "LinkedIn — recognises your device, to detect misuse.",
   },
   lidc: {
     category: "functional",
     owner: "LinkedIn Corporation",
-    desc: "LinkedIn — data center selection.",
+    desc: "LinkedIn — chooses the server that answers you.",
   },
   YSC: {
     category: "necessary",
     owner: "Google LLC",
-    desc: "YouTube — makes sure requests come from the user, not other sites.",
+    desc: "YouTube — checks that requests come from you, not from another site.",
   },
   c_user: {
     category: "necessary",
@@ -226,25 +232,26 @@ const SCOPED_EXACT = {
   xs: {
     category: "necessary",
     owner: "Meta Platforms, Inc.",
-    desc: "Facebook — session security.",
+    desc: "Facebook — helps keep your sign-in safe.",
   },
   ct0: {
     category: "necessary",
     owner: "X Corp.",
-    desc: "X/Twitter — session security.",
+    desc: "X/Twitter — helps keep your sign-in safe.",
   },
 } satisfies Record<string, ClassificationRule>;
 
 // Protected names: consent tools, security prefixes, session/login and CSRF.
 const PROTECTED_RULES = [
-  [/^OptanonchatGroups|^Optanon/i, "necessary", "OneTrust, LLC", "OneTrust — consent-management cookie."],
-  [/^OptanonChatGroup/i, "necessary", "OneTrust, LLC", "OneTrust — consent-management cookie."],
-  [/^_iub/i, "necessary", "iubenda S.r.l.", "iubenda — stores your consent choices."],
-  [/^ppms/i, "necessary", "Piwik PRO GmbH", "Piwik PRO — privacy/consent state."],
-  [/^_sp_/i, "necessary", "Sourcepoint, Inc.", "Sourcepoint — consent management."],
-  [/^_evidon|^notice_preferences/i, "necessary", "Crownpeak Technology, Inc.", "Crownpeak/Evidon — consent management."],
-  [/^(__cmp|__cf|euconsent|usercentrics|didomi|CookieConsent|cookieyes|osano|termly|cookieinformation|consentpro)/i, "necessary", null, "Consent-management cookie."],
-  [/^__(Secure|Host)-/i, "necessary", null, "Security-scoped cookie (__Secure-/__Host- prefix) — usually login/session."],
+  [/^OptanonchatGroups|^Optanon/i, "necessary", "OneTrust, LLC", "OneTrust — part of the cookie banner."],
+  [/^OptanonChatGroup/i, "necessary", "OneTrust, LLC", "OneTrust — part of the cookie banner."],
+  [/^_iub/i, "necessary", "iubenda S.r.l.", "iubenda — remembers your cookie choices."],
+  [/^ppms/i, "necessary", "Piwik PRO GmbH", "Piwik PRO — remembers your cookie choices."],
+  [/^_sp_/i, "necessary", "Sourcepoint, Inc.", "Sourcepoint — part of the cookie banner."],
+  [/^_evidon|^notice_preferences/i, "necessary", "Crownpeak Technology, Inc.", "Crownpeak/Evidon — part of the cookie banner."],
+  [/^__cf/i, "necessary", "Cloudflare, Inc.", "Cloudflare — may help protect the site or divide visits between its servers."],
+  [/^(__cmp|euconsent|usercentrics|didomi|CookieConsent|cookieyes|osano|termly|cookieinformation|consentpro)/i, "necessary", null, "Part of a cookie banner. It may remember your choices."],
+  [/^__(Secure|Host)-/i, "necessary", null, "It may be part of a sign-in. The browser gives it extra protection."],
   [/^\.ASPXAUTH$/, "necessary", null, "Set by software this site uses. It may keep you signed in."],
   [/^\.AspNetCore\./, "necessary", null, "Set by software this site uses. It may keep you signed in."],
   [/^\.AspNet\./, "necessary", null, "Set by software this site uses. It may keep you signed in."],
@@ -258,9 +265,9 @@ const PROTECTED_RULES = [
   [/^AWSELBAuthSessionCookie(?:-[0-9]+)?$/, "necessary", null, "Set by software this site uses. It may keep you signed in."],
   [/^CognitoIdentityServiceProvider\./, "necessary", null, "Set by software this site uses. It may keep you signed in."],
   [/^auth0\.(?:[A-Za-z0-9]+\.)?is\.authenticated$/, "necessary", null, "Set by software this site uses. It may keep you signed in."],
-  [/csrf|xsrf|nonce/i, "necessary", null, "Security token (CSRF/XSRF protection)."],
-  [/(^|[._:-])(sess|session|sid|auth|token|login|jwt)($|[._:-])/i, "necessary", null, "Likely a session or authentication cookie."],
-  [/^(?:[a-zA-Z0-9]*[a-z0-9])?(?:Session|SessionId|SessionID|Auth|Token|Login)$|^(?:session|sess|auth|login)(?:Id|ID|Token|Key)$/, "necessary", null, "Likely a session or authentication cookie."],
+  [/csrf|xsrf|nonce/i, "necessary", null, "Protects forms, so that another site cannot act in your name."],
+  [/(^|[._:-])(sess|session|sid|auth|token|login|jwt)($|[._:-])/i, "necessary", null, "It may keep you signed in or remember your visit."],
+  [/^(?:[a-zA-Z0-9]*[a-z0-9])?(?:Session|SessionId|SessionID|Auth|Token|Login)$|^(?:session|sess|auth|login)(?:Id|ID|Token|Key)$/, "necessary", null, "It may keep you signed in or remember your visit."],
 ] satisfies PatternRule[];
 
 // Account cookies that mean what KNOWN says only on their company's own sites.
@@ -309,19 +316,19 @@ const VENDOR_RULES = [
     match: (name) => /^_ga_[A-Z0-9]{10}$/.test(name),
     category: "analytics",
     owner: "Google LLC",
-    desc: "Google Analytics 4 — per-property session state.",
+    desc: "Google Analytics — recognises your visit, so that it can be counted.",
   },
   {
     match: (name) => /^_gac_(?:gb_)?UA-[0-9]+-[0-9]+$/.test(name),
     category: "advertising",
     owner: "Google LLC",
-    desc: "Google Ads — campaign attribution.",
+    desc: "Google Ads — remembers which ad brought you here.",
   },
   {
     match: (name) => /^_gcl_(?:aw|dc|gb|gf|gs|ha)$/.test(name),
     category: "advertising",
     owner: "Google LLC",
-    desc: "Google Ads — click/conversion tracking.",
+    desc: "Google Ads — remembers that you came from an ad.",
   },
   {
     match: (name) => name === "__gads" || name === "__gpi",
@@ -333,25 +340,25 @@ const VENDOR_RULES = [
     match: (name) => /^__(?:utmb|utmc|utmt|utmv|utmz)$/.test(name),
     category: "analytics",
     owner: "Google LLC",
-    desc: "Google Analytics (legacy) — visit statistics.",
+    desc: "Google Analytics (old version) — part of its visitor statistics.",
   },
   {
     match: (name) => /^_gat_UA-[0-9]+-[0-9]+$/.test(name),
     category: "analytics",
     owner: "Google LLC",
-    desc: "Google Analytics — throttles request rate.",
+    desc: "Google Analytics — limits how often it sends data.",
   },
   {
     match: (name) => /^_gat_gtag_UA_[0-9]+_[0-9]+$/.test(name),
     category: "analytics",
     owner: "Google LLC",
-    desc: "Google Analytics — throttles request rate.",
+    desc: "Google Analytics — limits how often it sends data.",
   },
   {
     match: (name) => /^_dc_gtm_UA-[0-9]+-[0-9]+$/.test(name),
     category: "analytics",
     owner: "Google LLC",
-    desc: "Google Tag Manager — throttles request rate.",
+    desc: "Google Tag Manager — limits how often it sends data.",
   },
   {
     match: (name) =>
@@ -361,7 +368,7 @@ const VENDOR_RULES = [
       name === "__hssrc",
     category: "analytics",
     owner: "HubSpot, Inc.",
-    desc: "HubSpot — analytics and visitor tracking.",
+    desc: "HubSpot — recognises your browser and counts visits.",
   },
   {
     match: (name) => name === "_epik",
@@ -379,50 +386,50 @@ const VENDOR_RULES = [
     match: (name) => name === "ajs_anonymous_id" || name === "ajs_user_id",
     category: "analytics",
     owner: "Segment",
-    desc: "Segment — product analytics.",
+    desc: "Segment — recognises you, to study how people use the site.",
   },
   {
     match: (name) => name === "_scid",
     category: "advertising",
     owner: "Snap Inc.",
-    desc: "Snap — advertising and measurement.",
+    desc: "Snapchat — recognises your browser, to measure and target ads.",
   },
   {
     match: (name) => name === "_twclid",
     category: "advertising",
     owner: "X Corp.",
-    desc: "X — advertising and measurement.",
+    desc: "X/Twitter — remembers that you came from an ad on X.",
   },
   {
     match: (name) => /^(?:_hjSession_|_hjSessionUser_)[0-9]+$/.test(name),
     category: "analytics",
     owner: "Hotjar Ltd.",
-    desc: "Hotjar — behavior analytics.",
+    desc: "Hotjar — records how people use the site, such as clicks.",
   },
   {
     match: (name) =>
       name === "_uetsid" || name === "_uetvid" || name === "_uetmsclkid",
     category: "advertising",
     owner: "Microsoft Corporation",
-    desc: "Microsoft Advertising — conversion tracking.",
+    desc: "Microsoft Advertising — checks whether an ad led to a visit or a purchase.",
   },
   {
     match: (name) => /^_pk_(?:id|ses|ref|cvar|hsr)\.[0-9]+\.[0-9a-f]{4}$/.test(name),
     category: "analytics",
     owner: "Matomo",
-    desc: "Matomo — analytics tracking.",
+    desc: "Matomo — counts visits and how the site is used.",
   },
   {
     match: (name) => /^mp_[0-9a-f]{32}_mixpanel$/.test(name),
     category: "analytics",
     owner: "Mixpanel, Inc.",
-    desc: "Mixpanel — product analytics.",
+    desc: "Mixpanel — recognises you, to study how people use the site.",
   },
   {
     match: (name) => /^AMP_[0-9a-f]{10}$/.test(name),
     category: "analytics",
     owner: "Amplitude, Inc.",
-    desc: "Amplitude — product analytics.",
+    desc: "Amplitude — recognises you, to study how people use the site.",
   },
   {
     match: (name, _host, rawDomain) => {
@@ -433,7 +440,7 @@ const VENDOR_RULES = [
     },
     category: "analytics",
     owner: "Amplitude, Inc.",
-    desc: "Amplitude (legacy) — product analytics.",
+    desc: "Amplitude (old version) — recognises you, to study how people use the site.",
   },
   {
     match: (name) =>
@@ -442,36 +449,36 @@ const VENDOR_RULES = [
       name === "_pinterest_ct_ua",
     category: "social",
     owner: "Pinterest",
-    desc: "Pinterest — embedded-widget tracking.",
+    desc: "Pinterest — groups what you do on a site, for ads and statistics.",
   },
   {
     match: (name, host) => name === "li_sugr" && hostMatches(host, "linkedin.com"),
     category: "advertising",
     owner: "LinkedIn Corporation",
-    desc: "LinkedIn Insight — ad-targeting sync.",
+    desc: "LinkedIn — helps recognise you for ads.",
   },
   {
     match: (name) => name === "li_fat_id",
     category: "advertising",
     owner: "LinkedIn Corporation",
-    desc: "LinkedIn — conversion tracking and retargeting.",
+    desc: "LinkedIn — checks what you do after an ad and helps choose more ads.",
   },
   {
     match: (name) => /^wordpress_logged_in_[A-Za-z0-9]+$/.test(name),
     category: "necessary",
     owner: null,
-    desc: "WordPress — keeps you logged in.",
+    desc: "WordPress — keeps you signed in.",
   },
 ] satisfies VendorRule[];
 
 // Loose name rules: guesses, marked inferred.
 const LOOSE_RULES = [
-  [/^intercom-/i, "functional", "Intercom, Inc.", "Intercom — support/messaging widget state."],
-  [/doubleclick/i, "advertising", "Google LLC", "DoubleClick — ad measurement and targeting."],
-  [/criteo|taboola|outbrain|adroll|adsrvr|pubmatic|rubicon/i, "advertising", null, "Ad-network tracking / retargeting cookie."],
-  [/twitter|_twq|guest_id/i, "social", "X Corp.", "X/Twitter — embedded-widget tracking."],
-  [/segment|heap|plausible/i, "analytics", null, "Product-analytics platform."],
-  [/(lang|locale|theme|currency|timezone|pref|consent|tz)/i, "functional", null, "Remembers a preference you set."],
+  [/^intercom-/i, "functional", "Intercom, Inc.", "Intercom — remembers your support chat."],
+  [/doubleclick/i, "advertising", "Google LLC", "Google DoubleClick — measures ads and chooses them for you."],
+  [/criteo|taboola|outbrain|adroll|adsrvr|pubmatic|rubicon/i, "advertising", null, "From an ad company. It may recognise you on different sites."],
+  [/twitter|_twq|guest_id/i, "social", "X Corp.", "X/Twitter — part of posts or buttons from X on other sites."],
+  [/segment|heap|plausible/i, "analytics", null, "It may study how people use the site."],
+  [/(lang|locale|theme|currency|timezone|pref|consent|tz)/i, "functional", null, "Remembers a setting, such as your language."],
 ] satisfies PatternRule[];
 
 // Setting-domain → { owner, category } fallback. Even when a cookie's NAME is
@@ -511,7 +518,7 @@ const DOMAINS = [
   [/(^|\.)microsoftonline\.com$|(^|\.)msauth\.net$|(^|\.)msftauth\.net$/i, "Microsoft Corporation", "necessary"],
   [/(^|\.)live\.com$|(^|\.)microsoft\.com$/i, "Microsoft Corporation", "necessary"],
   [/(^|\.)github\.com$|(^|\.)githubusercontent\.com$/i, "GitHub, Inc.", "necessary"],
-  [/(^|\.)okta\.com$|(^|\.)auth0\.com$|(^|\.)onelogin\.com$/i, "Identity provider", "necessary"],
+  [/(^|\.)okta\.com$|(^|\.)auth0\.com$|(^|\.)onelogin\.com$/i, "Okta, Auth0 or OneLogin", "necessary"],
   [/(^|\.)apple\.com$|(^|\.)icloud\.com$/i, "Apple Inc.", "necessary"],
 ] satisfies DomainRule[];
 
@@ -545,7 +552,7 @@ function unknownResult(): Classification {
   return {
     category: "unknown",
     owner: null,
-    desc: "Unrecognized cookie — purpose unknown, so it is kept unless you refuse it.",
+    desc: "We don’t know what this does. It stays unless you refuse it.",
     intrusive: CATEGORIES.unknown.intrusive,
     source: "unknown",
     inferred: false,
@@ -612,7 +619,7 @@ export function classify(cookie: SafeCookie): Classification {
       return {
         category,
         owner,
-        desc: `Set by ${owner} — recognized by its domain, exact purpose unconfirmed.`,
+        desc: `It comes from an address of ${owner}. We don’t know what it does.`,
         intrusive: CATEGORIES[category].intrusive,
         source: "domain",
         inferred: true,

@@ -3335,6 +3335,7 @@ test("step 9c a price in words, in six languages, stops every click", () => {
     "Sem anúncios por apenas 5 reais.", "Navegue sem publicidade.", "Suscríbete para leer más.", "Abónate ahora.", "Un precio pequeño.",
     "Naviguez sans publicité.", "Un petit prix.", "Für nur 5 Euro im Monat.", "Jetzt werbefrei lesen.", "Monatlich kündbar.",
     "Solo 5 euro al mese.", "Leggi senza pubblicità.",
+    "Assine já para ler sem limites.", "Só para assinantes.", "Acesso completo por 5 dólares.", "Jetzt Abo sichern.", "Weiter mit Pur-Abo.", "Lisez sans pub.",
   ];
   for (const text of texts) {
     const copy = [h("p", {}, "We use cookies."), h("p", {}, text), button("Accept all")];
@@ -3343,7 +3344,7 @@ test("step 9c a price in words, in six languages, stops every click", () => {
   }
   assert.equal(clicksIn({ className: "cky-consent-container" }, h("p", {}, "We use cookies. Read without ads for 5 euros."), button("Accept all"), button("Reject all")), 0, "ordinary label");
   assert.equal(clicksIn({ className: "cky-consent-container" }, h("p", {}, "We use cookies."), button("Accept all"), button("Reject all")), 1, "ordinary label, no price");
-  for (const text of ["We use cookies to measure European traffic.", "We use cookies to show ads and to keep our services free."]) {
+  for (const text of ["We use cookies to measure European traffic.", "We use cookies to show ads and to keep our services free.", "We use cookies. Pode assinalar as opções ou levar a escolha a cabo."]) {
     assert.equal(clicksIn(FIXED, h("p", {}, text), button("Accept all"), button("Reject all cookies")), 1, text);
   }
 });

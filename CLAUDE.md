@@ -34,7 +34,7 @@ Manifest V3. There are three separate contexts:
 | Context | Files | Module type |
 |---|---|---|
 | Service worker | `src/background.ts` | ES module |
-| Popup | `src/popup.html`, `src/popup.ts`, `src/popup.css`, `src/follow.ts`, `src/policy-changes.ts`, `src/policy-rules.ts`, `src/policy-cookies.ts` | ES module |
+| Popup | `src/popup.html`, `src/popup.ts`, `src/popup.css`, `src/explain-cookie.ts`, `src/follow.ts`, `src/policy-changes.ts`, `src/policy-rules.ts`, `src/policy-cookies.ts` | ES module |
 | Shared by worker and popup | `src/page.ts` | ES module |
 | Every page and frame | `src/banner-db.js`, then `src/content.ts` | Classic scripts. `import` does not work here. |
 | Every page, top frame | `src/reader.ts` | Classic script |
@@ -50,7 +50,7 @@ Manifest V3. There are three separate contexts:
 
 **Storage** (`storage.local`): `policy` (per category), `siteChoices[storeId][key][category]` (per site key, wins over `policy`), `policyAcks` (global warning acknowledgements per category), `siteChoiceAcks[storeId][key][category]` (site warning acknowledgements), `autoReject`, and `followed:<address>` (the title and at most two versions of a followed policy, written only by `src/follow.ts`, in the popup, under `withChoiceLock`). Keys come from `siteKeys(host)`; `covers(host, cookie)` decides whether a cookie belongs to a host. Old `sites` and `siteAcks` are never read.
 
-`src/ai.ts` is a stub that returns `null`. `ARCHITECTURE.md` has the long explanation of each file.
+`ARCHITECTURE.md` has the long explanation of each file.
 
 ## Traps
 
@@ -62,6 +62,7 @@ Manifest V3. There are three separate contexts:
 - Reject labels have two lists. A paired vendor button may use `VENDOR_REJECT_LABELS`, which includes "Continue without accepting" and "Disagree". For an ordinary control `ACCEPT_VETO` runs first and blocks both.
 - `COOKIE_REJECT_LABEL` must match the whole label and name cookies. Never add a label with "accept" in it. `PAID` (words for a price or a subscription) runs before every click, on the banner and on every dialog or fixed layer around it.
 - `PROTECTED_RULES`, `VENDOR_RULES` and `LOOSE_RULES` in `src/cookie-db.ts` are ordered. A broad regex placed early takes over names that belong to later ones.
+- Cookie texts in `src/cookie-db.ts` are for people who know nothing about cookies. Say "recognises your browser", not "session identifier". Never say who receives data or that a site will work.
 - Use `document.URL` for the reader's address, not the `location` object: the scanner forbids location access.
 - Page scripts may not use `new URL(...)` or assign `href`, because the scanner forbids it. Use a link's own `href`.
 - Never let `src/policy-rules.ts` say what a company does, only how a sentence sounds. In doubt the sound is `unclear`. Do not use `.replace` or `.search` in `src/policy-rules.ts`.

@@ -33,12 +33,12 @@ const ALLOWED_DIRECTIVES = {
 };
 
 const EXPECTED_PACKAGED = [
-  "src/ai.js",
   "src/background.js",
   "src/banner-db.js",
   "src/browser.js",
   "src/content.js",
   "src/cookie-db.js",
+  "src/explain-cookie.js",
   "src/follow.js",
   "src/icons/icon128.png",
   "src/icons/icon16.png",
@@ -475,7 +475,7 @@ test("step 9a page text is saved in one place, and only the popup can ask for it
   }
   assert.equal(follow.match(/\.storage\b/g).length, 7, "three reads, three writes and one listener");
   assert.doesNotMatch(follow, /sendMessage|console|browser\.(?:tabs|cookies|runtime)/);
-  for (const file of ["background", "content", "reader", "popup", "storage", "page", "policy-rules", "policy-cookies", "policy-changes", "cookie-db", "ai"]) {
+  for (const file of ["background", "content", "reader", "popup", "storage", "page", "policy-rules", "policy-cookies", "policy-changes", "cookie-db", "explain-cookie"]) {
     const source = read(`src/${file}.js`);
     assert.equal(source.includes('"./follow.js"'), file === "popup", file);
     assert.doesNotMatch(source, /\.\s*clear\s*\(|followed:/, file);
@@ -1281,7 +1281,7 @@ test("step 4b2 no source file reads a value field", () => {
     (name) => name.endsWith(".ts") && !name.endsWith(".d.ts") && name !== "content.ts"
   );
   assert.deepEqual(files.sort(), [
-    "ai.ts", "background.ts", "browser.ts", "cookie-db.ts", "follow.ts", "page.ts", "policy-changes.ts", "policy-cookies.ts", "policy-rules.ts", "popup.ts", "reader.ts", "storage.ts",
+    "background.ts", "browser.ts", "cookie-db.ts", "explain-cookie.ts", "follow.ts", "page.ts", "policy-changes.ts", "policy-cookies.ts", "policy-rules.ts", "popup.ts", "reader.ts", "storage.ts",
   ]);
   for (const name of files) assert.deepEqual(findValueReads(readProject(`src/${name}`)), [], name);
 });

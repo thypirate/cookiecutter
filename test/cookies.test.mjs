@@ -178,9 +178,9 @@ test.beforeEach(() => reset());
 
 test("step 5b five faults sign-in names stay necessary without foreign ownership", () => {
   const cases = [
-    ["SID", "google.com", "Google LLC", "Google sign-in — authenticated session."],
-    ["ESTSAUTH", "login.microsoftonline.com", "Microsoft Corporation", "Microsoft sign-in — authenticated session."],
-    ["logged_in", "github.com", "GitHub, Inc.", "GitHub — indicates you are signed in."],
+    ["SID", "google.com", "Google LLC", "Google sign-in — keeps you signed in."],
+    ["ESTSAUTH", "login.microsoftonline.com", "Microsoft Corporation", "Microsoft sign-in — keeps you signed in."],
+    ["logged_in", "github.com", "GitHub, Inc.", "GitHub — remembers whether you are signed in."],
   ];
   const foreign = [
     ["SID", "www.example.com", "Google"],
@@ -2158,7 +2158,7 @@ test("step 3c login names are protected as necessary patterns", () => {
     assert.equal(info.inferred, true, name);
     assert.equal(
       info.desc,
-      "Likely a session or authentication cookie.",
+      "It may keep you signed in or remember your visit.",
       name
     );
   }
@@ -2295,11 +2295,11 @@ test("step 3c review texts match the approved wording", () => {
   const cases = [
     ["__gads", "Google advertising. Google also lists it for security."],
     ["__gpi", "Google advertising. Google also lists it for security."],
-    ["__utmb", "Google Analytics (legacy) — visit statistics."],
-    ["__utmc", "Google Analytics (legacy) — visit statistics."],
-    ["__utmt", "Google Analytics (legacy) — visit statistics."],
-    ["__utmv", "Google Analytics (legacy) — visit statistics."],
-    ["__utmz", "Google Analytics (legacy) — visit statistics."],
+    ["__utmb", "Google Analytics (old version) — part of its visitor statistics."],
+    ["__utmc", "Google Analytics (old version) — part of its visitor statistics."],
+    ["__utmt", "Google Analytics (old version) — part of its visitor statistics."],
+    ["__utmv", "Google Analytics (old version) — part of its visitor statistics."],
+    ["__utmz", "Google Analytics (old version) — part of its visitor statistics."],
     ["_epik", "Pinterest — remembers that you came from a Pinterest ad."],
     [
       "_derived_epik",
@@ -2311,7 +2311,7 @@ test("step 3c review texts match the approved wording", () => {
   }
   assert.equal(
     CATEGORIES.social.blurb,
-    "Set by social-network widgets, buttons and ad tags that can track you across the web."
+    "From social networks, for example for videos, buttons or ads. They can recognise you on different sites."
   );
 });
 
@@ -2368,7 +2368,7 @@ test("step 3c more login names are protected and two near misses stay unknown", 
     assert.equal(info.inferred, true, name);
     assert.equal(
       info.desc,
-      "Likely a session or authentication cookie.",
+      "It may keep you signed in or remember your visit.",
       name
     );
   }
@@ -2404,7 +2404,7 @@ test("step 3c login rule wins over a vendor rule in classification order", async
     const info = copied.classify(cookie("authToken", ".example.com"));
     assert.equal(info.category, "necessary");
     assert.equal(info.source, "pattern");
-    assert.equal(info.desc, "Likely a session or authentication cookie.");
+    assert.equal(info.desc, "It may keep you signed in or remember your visit.");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -2660,7 +2660,7 @@ test("step 3d part A and B names are necessary patterns with the right descripti
     assert.equal(info.inferred, true, name);
     assert.equal(
       info.desc,
-      "Likely a session or authentication cookie.",
+      "It may keep you signed in or remember your visit.",
       name
     );
   }
@@ -2689,12 +2689,12 @@ test("step 3d security tokens keep their own text", () => {
     const info = classify(cookie(name, ".example.com"));
     assert.equal(info.category, "necessary", name);
     assert.equal(info.source, "pattern", name);
-    assert.equal(info.desc, "Security token (CSRF/XSRF protection).", name);
+    assert.equal(info.desc, "Protects forms, so that another site cannot act in your name.", name);
   }
   const sessionId = classify(cookie("session-id", ".example.com"));
   assert.equal(sessionId.category, "necessary");
   assert.equal(sessionId.source, "pattern");
-  assert.equal(sessionId.desc, "Likely a session or authentication cookie.");
+  assert.equal(sessionId.desc, "It may keep you signed in or remember your visit.");
 });
 
 test("step 3d near misses stay unknown for every rule", () => {

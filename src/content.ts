@@ -211,14 +211,16 @@
   );
   // Here refusing can cost money or start a subscription. Compared without accents.
   const PAID = new RegExp(
-    "subscri|suscri|subscrev|assinar|assinatura|abon[an]|abbona|ad-lite|[€£$¥]|\\b(?:" +
+    "subscri|suscri|subscrev|assinatura|abon[an]|abbona|ad-lite|[€£$¥]|\\b(?:" +
       [
-        "eur|euros?|usd|dollars?|gbp|pounds?|cents?|reais|prices?|costs?|fees?|pay|paying|paid|premium",
+        "eur|euros?|usd|dollars?|gbp|pounds?|cents?|chf|reais|prices?|costs?|fees?|pay|paying|paid|premium|membership",
+        "dolar|dolares|libras?|centimos?|centavos?|centimes?|franken|francs",
+        "assin(?:e|a|am|ar|em|ante|antes)|(?:pur|plus|digital|probe|jahres|monats)?abos?",
         "preco|precos|precio|precios|prix|preis|preise|prezzo|prezzi",
-        "pag(?:a|ar|are|o|amento)|payer|payant\\w*|bezahl\\w*|kostenpflichtig\\w*",
+        "pag(?:a|ar|are|o|ue|amento)|payer|payant\\w*|bezahl\\w*|kostenpflichtig\\w*",
         "per month|a month|monthly|mensal|mensual|mensuel\\w*|monatlich\\w*|mensile",
-        "ad-free|without (?:ads|adverts|advertising)|sem (?:anuncios|publicidade)|sin (?:anuncios|publicidad)",
-        "sans publicite|ohne werbung|werbefrei\\w*|senza pubblicita",
+        "ad-free|(?:without|no|fewer) (?:ads|adverts|advertising)|sem (?:anuncios|publicidade)|sin (?:anuncios|publicidad)",
+        "sans (?:publicite|pub)|ohne werbung|werbefrei\\w*|senza (?:pubblicita|annunci)",
       ].join("|") +
       ")\\b"
   );

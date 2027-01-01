@@ -1,6 +1,6 @@
 import browser from "./browser.js";
 import { CATEGORIES, classify } from "./cookie-db.js";
-import { describeCookie } from "./ai.js";
+import { explainCookie } from "./explain-cookie.js";
 import {
   addressToFollow,
   deleteEverything,
@@ -36,7 +36,7 @@ import {
 
 type CookieEntry = {
   cookie: SafeCookie;
-  info: DecisionInfo;
+  info: Classification;
 };
 
 type CookieGroups = Partial<Record<Category, CookieEntry[]>>;
@@ -118,43 +118,6 @@ function groupByCategory(cookies: SafeCookie[]): CookieGroups {
     const info = classify(cookie);
     (groups[info.category] ??= []).push({ cookie, info });
   }
-  return groups;
-}
-
-// Ask the AI placeholder to identify anything the static DB couldn't.
-// Returns null today; when enabled it moves cookies out of "unknown".
-async function enrichUnknown(groups: CookieGroups): Promise<CookieGroups> {
-  const unknowns = groups.unknown ?? [];
-  if (!unknowns.length) return groups;
-
-  const results = await Promise.all(
-    unknowns.map(({ cookie }) =>
-      describeCookie({ name: cookie.name, domain: cookie.domain })
-    )
-  );
-
-  const stillUnknown: CookieEntry[] = [];
-  results.forEach((guess, i) => {
-    const entry = unknowns[i];
-    if (
-      guess &&
-      Object.prototype.hasOwnProperty.call(CATEGORIES, guess.category)
-    ) {
-      entry.info = {
-        category: guess.category,
-        desc: guess.desc,
-        owner: guess.owner ?? entry.info.owner ?? null,
-        intrusive: CATEGORIES[guess.category].intrusive,
-        ai: true,
-      };
-      (groups[guess.category] ??= []).push(entry);
-    } else {
-      stillUnknown.push(entry);
-    }
-  });
-
-  if (stillUnknown.length) groups.unknown = stillUnknown;
-  else delete groups.unknown;
   return groups;
 }
 
@@ -331,7 +294,7 @@ function render(
       rows.length,
       rows.map((row) => row.choice.decision)
     );
-    section.appendChild(makeElement("p", "category-blurb", meta.blurb));
+    section.appendChild(makeElement("p", "category-blurb", `${meta.blurb} ${meta.ifRefused}`));
 
     if (!isNecessary) {
       const counts = new Map<DecisionOutcome["reason"], number>();
@@ -355,19 +318,10 @@ function render(
       const row = makeElement("div", "cookie");
       row.appendChild(makeElement("div", "name", cookie.name));
       row.appendChild(makeElement("div", "scope", scopeText(cookie)));
-      const guessed = info.source === "pattern";
-      row.appendChild(
-        makeElement(
-          "div",
-          `desc${info.ai ? " ai" : ""}`,
-          guessed ? `Our guess from the name: ${info.desc}` : info.desc
-        )
-      );
-      if (info.owner) {
-        row.appendChild(
-          makeElement("div", "owner", guessed ? `🏢 Maybe ${info.owner}` : `🏢 ${info.owner}`)
-        );
-      }
+      const { does, from, stays } = explainCookie(cookie, info, Date.now());
+      row.appendChild(makeElement("div", "desc", does));
+      if (from) row.appendChild(makeElement("div", "owner", `🏢 ${from}`));
+      row.appendChild(makeElement("div", "stays", stays));
       list.appendChild(row);
     }
     section.appendChild(list);
@@ -657,8 +611,7 @@ async function refresh(shown: PopupPage | null = null): Promise<void> {
   shownNames = names;
   // The comparison was made for other cookies. We do not read the page again.
   if (changed) $reading.querySelector(".site-cookies")?.replaceChildren(makeElement("p", "", OLD_COOKIES_TEXT));
-  const groups = await enrichUnknown(groupByCategory(cookies));
-  render(host, storeId, state, groups, refreshed);
+  render(host, storeId, state, groupByCategory(cookies), refreshed);
 }
 
 const READ_ERROR_TEXT = "Could not read this page. Reload it and try again.";

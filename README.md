@@ -5,7 +5,8 @@ It is for people who care about privacy and are tired of cookie banners and popu
 
 ## What it does
 
-- Explains cookies in plain words.
+- Explains each cookie in plain words: what it does, who it is from and how long
+  it stays. It says when it only guesses or does not know.
 - Lets you allow or refuse cookies by category.
 - Deletes tracking cookies it recognises. Analytics, advertising and social
   cookies are refused from the start, and you can change that for each site.
