@@ -1,6 +1,16 @@
 import browser from "./browser.js";
 import { CATEGORIES, classify } from "./cookie-db.js";
 import { describeCookie } from "./ai.js";
+import {
+  addressToFollow,
+  deleteEverything,
+  findFollowed,
+  follow,
+  onFollowedChange,
+  getFollowed,
+  unfollow,
+  type Followed,
+} from "./follow.js";
 import { findCookieNames, type CookieMatch } from "./policy-cookies.js";
 import { explainPolicy, type PolicyPart, type PolicyTopic, type Verdict } from "./policy-rules.js";
 import {
@@ -36,6 +46,8 @@ const $autoReject = document.getElementById("auto-reject") as HTMLInputElement;
 const $readPage = document.getElementById("read-page") as HTMLButtonElement;
 const $findPages = document.getElementById("find-pages") as HTMLButtonElement;
 const $reading = document.getElementById("reading") as HTMLElement;
+const $showSaved = document.getElementById("show-saved") as HTMLButtonElement;
+const $saved = document.getElementById("saved") as HTMLElement;
 
 const SITE_NOTE_TEXT =
   "Your choice also covers cookies this site shares with related addresses. The last choice wins.";
@@ -154,7 +166,8 @@ function lockControls(locked: boolean): void {
   $autoReject.indeterminate = !autoRejectKnown;
   $readPage.disabled = locked || !shownPage;
   $findPages.disabled = locked || !shownPage;
-  for (const button of $reading.querySelectorAll("button")) {
+  $showSaved.disabled = locked;
+  for (const button of [...$reading.querySelectorAll("button"), ...$saved.querySelectorAll("button")]) {
     button.disabled = locked;
   }
 }
@@ -173,6 +186,7 @@ async function runAction(
     actionBusy = false;
     lockControls(false);
   }
+  if (followedChanged) await showFollowedChange();
 }
 
 function onSingleClick(
@@ -653,7 +667,7 @@ const READ_REASONS = {
 };
 const GAPS_TEXT = "“[…]” marks something that we did not read, such as a form field or a picture. Look at the page for the full sentence.";
 const ABOUT_TEXT =
-  "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. Open a topic to read the sentences. Nothing was saved or sent.";
+  "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. Open a topic to read the sentences. Explaining a page saves and sends nothing.";
 const NOT_FOUND_TEXT =
   "We could not find a sentence about these. The page may still say something, in other words or in a menu, pop-up or picture.";
 const LINKS_TEXT =
@@ -784,7 +798,165 @@ function compareCookies(blocks: TextBlock[]): HTMLElement[] {
   return parts;
 }
 
-function showReading(reading: PageReading & { ok: true }, host: string): void {
+const FOLLOW_TEXT =
+  "Follow this policy to keep a copy of its text on this device. Later you can check what changed. If the page or its address shows your name or other personal details, they are saved too.";
+const NO_FOLLOW_TEXT =
+  "You cannot follow this page. Its address has extra parts that could be about you or that change what the page shows.";
+const FOLLOWED_TEXT = "You follow this policy.";
+const SAVED_ERROR_TEXT = "Could not read what is saved. Try again.";
+const SAVE_FOLLOW_ERROR_TEXT = "Could not save this policy. Nothing was changed.";
+const FOLLOW_ERRORS: Record<string, string> = {
+  "too-big": "This page is too long to save. Nothing was changed.",
+  full: "There is no room for another policy. Unfollow one first.",
+  already: "You already follow this policy. The saved copy stays.",
+};
+
+function savedOn(at: number | null): string {
+  if (at === null) return "We do not know when it was saved.";
+  return `Saved on ${new Date(at).toLocaleDateString("en-GB", { dateStyle: "long" })}.`;
+}
+
+function actionButton(text: string, about: string, action: () => Promise<void>): HTMLButtonElement {
+  const button = makeElement("button", "", text);
+  button.type = "button";
+  if (about) button.setAttribute("aria-label", `${text} ${about}`);
+  onSingleClick(button, action);
+  return button;
+}
+
+// Draws the Follow part of the page that is explained now.
+let drawFollow: (() => Promise<void>) | null = null;
+
+async function showFollow(part: HTMLElement, reading: PageReading & { ok: true }): Promise<void> {
+  const address = addressToFollow(reading.url);
+  const head = makeElement("h2", "", "Follow");
+  if (!address) {
+    part.replaceChildren(head, makeElement("p", "", NO_FOLLOW_TEXT));
+    return;
+  }
+  let followed: Followed | null;
+  try {
+    followed = await findFollowed(address);
+  } catch {
+    part.replaceChildren(head, makeElement("p", "", SAVED_ERROR_TEXT));
+    return;
+  }
+  part.replaceChildren(
+    head,
+    makeElement("p", "", followed ? `${FOLLOWED_TEXT} ${savedOn(followed.at)}` : FOLLOW_TEXT),
+    makeElement("p", "", address),
+    followed
+      ? actionButton("Unfollow", "", () => stopFollowing(address))
+      : actionButton("Follow", "", () => startFollowing(address, reading))
+  );
+}
+
+async function redrawSaved(): Promise<void> {
+  await drawFollow?.();
+  if ($saved.querySelector("p")) await showSaved();
+}
+
+// A followed policy was saved or deleted, here or in another popup. What we show
+// must stay true. During an action this waits until the action is done.
+let followedChanged = false;
+
+async function showFollowedChange(): Promise<void> {
+  followedChanged = false;
+  const shown = () =>
+    [$reading, $saved]
+      .flatMap((part) => [...part.querySelectorAll("p"), ...part.querySelectorAll("button")])
+      .map((node) => node.textContent)
+      .join("\n");
+  const before = shown();
+  await redrawSaved();
+  if (shown() !== before) setStatus("");
+}
+
+onFollowedChange(() => {
+  followedChanged = true;
+  if (!actionBusy) void showFollowedChange();
+});
+
+async function startFollowing(address: string, reading: PageReading & { ok: true }): Promise<void> {
+  try {
+    const saved = await follow(address, reading, Date.now());
+    setStatus(saved.ok ? "Saved. You follow this policy now." : FOLLOW_ERRORS[saved.error] ?? SAVE_FOLLOW_ERROR_TEXT);
+  } catch {
+    setStatus(SAVE_FOLLOW_ERROR_TEXT);
+  }
+  await redrawSaved();
+}
+
+async function stopFollowing(address: string): Promise<void> {
+  try {
+    const done = await unfollow(address);
+    setStatus(done.ok ? "The saved copy is deleted." : "Could not delete the saved copy. Try again.");
+  } catch {
+    setStatus("Could not delete the saved copy. Try again.");
+  }
+  await redrawSaved();
+}
+
+const SAVED_TEXT =
+  "Your Allow and Refuse answers, your settings and the policies you follow are saved on this device only.";
+const DELETE_TEXT =
+  "This deletes your answers, your settings and every policy you follow. It does not delete cookies now. After that the standard answers count again: auto-reject is on, and cookies for statistics, advertising and social media can be deleted.";
+
+async function showSaved(): Promise<void> {
+  let all: Followed[];
+  try {
+    all = await getFollowed();
+  } catch {
+    // Deleting must stay possible when reading fails.
+    $saved.replaceChildren(makeElement("p", "", SAVED_ERROR_TEXT), deletePart());
+    return;
+  }
+  const parts: HTMLElement[] = [makeElement("p", "", SAVED_TEXT)];
+  if (!all.length) parts.push(makeElement("p", "", "You do not follow any policy."));
+  for (const { address, title, at } of all) {
+    parts.push(
+      makeElement("p", "page-link", title),
+      makeElement("p", "", address),
+      makeElement("p", "", savedOn(at)),
+      actionButton("Unfollow", title, () => stopFollowing(address))
+    );
+  }
+  $saved.replaceChildren(...parts, deletePart());
+}
+
+function deletePart(): HTMLElement {
+  const part = makeElement("div", "delete-all");
+  const ask = async () => {
+    const warning = makeElement("div", "warning");
+    const actions = makeElement("div", "warning-actions");
+    const confirm = actionButton("Delete everything now", "", deleteAll);
+    confirm.className = "confirm-refuse";
+    actions.replaceChildren(confirm, actionButton("Cancel", "", async () => $saved.replaceChildren()));
+    warning.replaceChildren(makeElement("p", "warning-text", DELETE_TEXT), actions);
+    part.replaceChildren(warning);
+  };
+  part.appendChild(actionButton("Delete everything", "", ask));
+  return part;
+}
+
+async function deleteAll(): Promise<void> {
+  let done = false;
+  try {
+    done = (await deleteEverything()).ok;
+  } catch {
+    // Said below.
+  }
+  if (!done) {
+    setStatus("Could not delete what is saved. Try again.");
+    return;
+  }
+  $saved.replaceChildren();
+  $reading.replaceChildren();
+  await refresh();
+  setStatus("Everything that was saved is deleted.");
+}
+
+async function showReading(reading: PageReading & { ok: true }, host: string): Promise<void> {
   const parts: HTMLElement[] = [makeElement("p", "reading-title", reading.title || "This page has no title.")];
   const explained = explainPolicy(reading.blocks, host);
   if (!explained.ok) {
@@ -806,8 +978,11 @@ function showReading(reading: PageReading & { ok: true }, host: string): void {
       makeElement("p", "", `${explained.notFound.join(", ")}. ${NOT_FOUND_TEXT}`)
     );
   }
-  parts.push(showCookies(reading.blocks), makeElement("p", "", LEGAL_TEXT));
+  const followPart = makeElement("div", "follow");
+  parts.push(showCookies(reading.blocks), followPart, makeElement("p", "", LEGAL_TEXT));
   $reading.replaceChildren(...parts);
+  drawFollow = () => showFollow(followPart, reading);
+  await drawFollow();
 }
 
 function sayReading(text: string): void {
@@ -825,10 +1000,11 @@ browser.tabs.onUpdated.addListener((tabId, info) => {
 // Asks the open page once and shows the answer, if it is still the same page.
 async function askPage<Reply>(
   type: "read-page" | "find-privacy-pages",
-  show: (reply: Reply, target: { url: string; host: string }) => void
+  show: (reply: Reply, target: { url: string; host: string }) => void | Promise<void>
 ): Promise<void> {
   const version = pageVersion;
   $reading.replaceChildren();
+  drawFollow = null;
   const target = await openTab();
   if (!target) {
     sayReading(PAGE_CHANGED_SAVE_TEXT);
@@ -845,7 +1021,7 @@ async function askPage<Reply>(
     sayReading(PAGE_CHANGED_SAVE_TEXT);
     return;
   }
-  if (reply) show(reply, target);
+  if (reply) await show(reply, target);
   else sayReading(READ_ERROR_TEXT);
 }
 
@@ -853,7 +1029,7 @@ function readPage(): Promise<void> {
   return askPage<PageReading>("read-page", (reply, target) => {
     if (!reply.ok) sayReading(READ_REASONS[reply.reason] ?? READ_ERROR_TEXT);
     else if (reply.url !== target.url) sayReading(PAGE_CHANGED_SAVE_TEXT);
-    else showReading(reply, target.host);
+    else return showReading(reply, target.host);
   });
 }
 
@@ -899,6 +1075,7 @@ async function openLink(address: string): Promise<void> {
 
 onSingleClick($readPage, readPage);
 onSingleClick($findPages, findPages);
+onSingleClick($showSaved, showSaved);
 
 async function start(): Promise<void> {
   actionBusy = true;

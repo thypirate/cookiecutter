@@ -139,3 +139,18 @@ test("step 8d review a quote has the name and only its own row", () => {
   const huge = "_" + "n".repeat(600);
   assert.ok(one(huge, `We set ${huge} here.`).quote[0].includes(huge));
 });
+
+test("step 9a review a name joined to other letters by any sign is not called named", () => {
+  for (const text of ["_key!old", "_key^beta", "_key|new", "old|_key", "x!_key"]) assert.equal(one("_key", `We set ${text} here.`).found, "word", text);
+  for (const text of ["_key!", "_key | _other", "_key, _other", "“_key”", "_key/_other", "_key…", "_key — one year"]) assert.equal(one("_key", `We set ${text} here.`).found, "name", text);
+});
+
+test("step 9a review a placeholder with something joined to it is another one", () => {
+  for (const [found, text] of [
+    ["none", "other+_name_*"], ["none", "other|_name_*"], ["none", "_name_*|old"], ["none", "my_name_*"], ["none", "x!_name_<id>"],
+    ["pattern", "_name_*"], ["pattern", "“_name_*”"], ["pattern", "+ _name_*"], ["pattern", "_name_*!"],
+  ]) assert.equal(one("_name_AB", `We set ${text} here.`).found, found, text);
+  assert.equal(one("x_ga_AB", "We set _ga_* here.").found, "none", "the form must fit from the start");
+  const cells = row(1, "a", "b", "c", "d", "_fifth");
+  assert.deepEqual(one("_fifth", cells).quote, ["a", "b", "c", "d", "_fifth"]);
+});

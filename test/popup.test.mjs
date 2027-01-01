@@ -234,6 +234,10 @@ async function loadPopup({
   elements["find-pages"] = Object.assign(makeNode("button"), { disabled: true });
   elements["find-pages"]._root = true;
   elements.reading._root = true;
+  elements["show-saved"] = Object.assign(makeNode("button"), { disabled: true });
+  elements["show-saved"]._root = true;
+  elements.saved = makeNode("div");
+  elements.saved._root = true;
   elements.header._root = true;
   elements.content._root = true;
   elements.status._root = true;
@@ -3187,7 +3191,7 @@ async function loadReader(reply, options = {}) {
   };
   return { elements, sent };
 }
-const ABOUT = "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. Open a topic to read the sentences. Nothing was saved or sent.";
+const ABOUT = "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. Open a topic to read the sentences. Explaining a page saves and sends nothing.";
 const LEGAL = "The rules can miss or misread things. This is not legal advice.";
 const NOT_FOUND = "We could not find a sentence about these. The page may still say something, in other words or in a menu, pop-up or picture.";
 const readingText = (elements) => walk(elements.reading).map((node) => node.textContent).filter(Boolean);
@@ -3219,6 +3223,7 @@ test("step 8a nothing is read before the click, then one exact message is sent",
     "Collecting data, Ads, Training AI, Where you are, Health, Face, voice or fingerprints, Children, Other countries, How long they keep it, Using cookies, Cookies for ads, Cookies that measure, Cookies from other companies, Seeing your data, Deleting your data, Correcting your data, Saying no, Consent, Complaining, Agreeing without a click, Changes to this text. " + NOT_FOUND,
     "This site’s cookies",
     "We see no cookies of this site now, so there is nothing to compare.",
+    "Follow", FOLLOW_ASK, PAGE_URL, "Follow",
     LEGAL,
   ]);
   assert.equal(byTag(elements.reading, "blockquote").length, 2);
@@ -3555,4 +3560,227 @@ test("step 8d a page that we cannot explain is not compared", async () => {
   await click(elements["read-page"]);
   assert.deepEqual(groupsOf(elements), []);
   assert.ok(!readingText(elements).includes("This site’s cookies"));
+});
+
+// ── Step 9a: follow and forget ──────────────────────────────────────────────
+const FOLLOWED = "followed:" + PAGE_URL;
+const savedText = (elements) => walk(elements.saved).map((node) => node.textContent).filter(Boolean);
+const followText = (elements) => byClass(elements.reading, "follow").flatMap((part) => walk(part)).map((node) => node.textContent).filter(Boolean);
+const FOLLOW_ASK = "Follow this policy to keep a copy of its text on this device. Later you can check what changed. If the page or its address shows your name or other personal details, they are saved too.";
+const press = (root, text) => click(buttonIn(root, text));
+
+test("step 9a only Follow saves, and it saves exactly the text that was explained", async () => {
+  const { elements, sent } = await loadReader(READING);
+  const before = JSON.stringify(mock.store);
+  await click(elements["read-page"]);
+  assert.deepEqual(followText(elements), ["Follow", FOLLOW_ASK, PAGE_URL, "Follow"]);
+  assert.equal(JSON.stringify(mock.store), before, "nothing saved by reading");
+  const messages = mock.sentMessages.length;
+  await press(elements.reading, "Follow");
+  const { title, versions, ...rest } = mock.store[FOLLOWED];
+  assert.deepEqual(rest, {});
+  assert.equal(title, READING.title);
+  assert.equal(versions.length, 1);
+  const { at, ...version } = versions[0];
+  assert.ok(Math.abs(Date.now() - at) < 60_000);
+  assert.deepEqual(version, { blocks: READING.blocks, hiddenText: READING.hiddenText, gaps: READING.gaps });
+  assert.equal(elements.status.textContent, "Saved. You follow this policy now.");
+  const [, now, address, button] = followText(elements);
+  assert.match(now, /^You follow this policy\. Saved on \d{1,2} [A-Z][a-z]+ \d{4}\.$/);
+  assert.deepEqual([address, button], [PAGE_URL, "Unfollow"]);
+  assert.deepEqual([sent.length, mock.sentMessages.length], [1, messages], "no second read and no message");
+  await press(elements.reading, "Unfollow");
+  assert.equal(JSON.stringify(mock.store), before);
+  assert.equal(elements.status.textContent, "The saved copy is deleted.");
+  assert.equal(followText(elements).at(-1), "Follow");
+});
+
+test("step 9a a page with a question mark in its address cannot be followed", async () => {
+  const tab = PAGE_URL + "?user=7";
+  const { elements } = await loadReader({ ...READING, url: tab }, { tab });
+  await click(elements["read-page"]);
+  assert.deepEqual(followText(elements), ["Follow", "You cannot follow this page. Its address has extra parts that could be about you or that change what the page shows."]);
+});
+
+test("step 9a a failed save or delete says so and changes nothing", async () => {
+  const { elements } = await loadReader(READING);
+  await click(elements["read-page"]);
+  mock.setImpl = async () => { throw new Error("quota"); };
+  await press(elements.reading, "Follow");
+  assert.equal(elements.status.textContent, "Could not save this policy. Nothing was changed.");
+  assert.equal(followText(elements).at(-1), "Follow");
+  mock.setImpl = null;
+  await press(elements.reading, "Follow");
+  mock.removeKeyImpl = async () => { throw new Error("disk"); };
+  await press(elements.reading, "Unfollow");
+  assert.equal(elements.status.textContent, "Could not delete the saved copy. Try again.");
+  assert.equal(followText(elements).at(-1), "Unfollow");
+  mock.getImpl = async () => { throw new Error("disk"); };
+  await click(elements["read-page"]);
+  assert.deepEqual(followText(elements), ["Follow", "Could not read what is saved. Try again."]);
+});
+
+test("step 9a the saved list shows each policy as text and can unfollow it", async () => {
+  const { elements } = await loadReader(READING);
+  assert.equal(elements["show-saved"].disabled, false);
+  await click(elements["show-saved"]);
+  assert.deepEqual(savedText(elements), [
+    "Your Allow and Refuse answers, your settings and the policies you follow are saved on this device only.",
+    "You do not follow any policy.", "Delete everything",
+  ]);
+  mock.store["followed:https://b.test/p"] = { title: "<b>B</b>", versions: [{ at: Date.UTC(2027, 0, 5, 12), blocks: [] }] };
+  mock.store["followed:https://a.test/p"] = "damaged";
+  await click(elements["show-saved"]);
+  assert.deepEqual(savedText(elements).slice(1), [
+    "https://a.test/p", "https://a.test/p", "We do not know when it was saved.", "Unfollow",
+    "<b>B</b>", "https://b.test/p", "Saved on 5 January 2027.", "Unfollow", "Delete everything",
+  ]);
+  await press(elements.saved, "Unfollow");
+  assert.deepEqual(Object.keys(mock.store).filter((key) => key.startsWith("followed:")), ["followed:https://b.test/p"]);
+  assert.ok(!savedText(elements).includes("https://a.test/p"));
+  await click(elements["read-page"]);
+  await press(elements.reading, "Follow");
+  assert.ok(savedText(elements).includes(PAGE_URL), "an open list shows the new one");
+});
+
+test("step 9a the saved list works without a web page", async () => {
+  const elements = await loadPopup({ tab: "chrome://settings" });
+  assert.equal(elements["show-saved"].disabled, false);
+  await click(elements["show-saved"]);
+  assert.ok(savedText(elements).includes("You do not follow any policy."));
+});
+
+test("step 9a everything goes only after a second click, and no cookie is removed", async () => {
+  const fill = () => { mock.store = { autoReject: false, policy: { analytics: "allow" }, [FOLLOWED]: { title: "P", versions: [] } }; };
+  const { elements } = await loadReader(READING, { setup: fill, cookies: [baseCookie("_ga", ".example.com")] });
+  assert.equal(elements["auto-reject"].checked, false);
+  await click(elements["read-page"]);
+  await click(elements["show-saved"]);
+  await press(elements.saved, "Delete everything");
+  assert.ok(FOLLOWED in mock.store, "one click deletes nothing");
+  assert.deepEqual(savedText(elements).slice(-3), [
+    "This deletes your answers, your settings and every policy you follow. It does not delete cookies now. After that the standard answers count again: auto-reject is on, and cookies for statistics, advertising and social media can be deleted.",
+    "Delete everything now", "Cancel",
+  ]);
+  await press(elements.saved, "Cancel");
+  assert.deepEqual(savedText(elements), []);
+  assert.ok(FOLLOWED in mock.store);
+  await click(elements["show-saved"]);
+  await press(elements.saved, "Delete everything");
+  mock.clearImpl = async () => { throw new Error("disk"); };
+  await press(elements.saved, "Delete everything now");
+  assert.equal(elements.status.textContent, "Could not delete what is saved. Try again.");
+  assert.ok(FOLLOWED in mock.store);
+  mock.clearImpl = null;
+  await press(elements.saved, "Delete everything now");
+  assert.deepEqual(mock.store, {});
+  assert.equal(elements.status.textContent, "Everything that was saved is deleted.");
+  assert.equal(elements["auto-reject"].checked, true);
+  assert.deepEqual([savedText(elements), readingText(elements)], [[], []]);
+  assert.deepEqual([mock.removeAttempts, mock.cookies.length], [[], 1]);
+});
+
+test("step 9a a new page takes the Follow button away", async () => {
+  const { elements } = await loadReader(READING);
+  await click(elements["read-page"]);
+  const old = buttonIn(elements.reading, "Follow");
+  mock.tabUpdated(1, { status: "loading" });
+  await click(old);
+  assert.ok(!(FOLLOWED in mock.store));
+});
+
+// ── Review of step 9a ───────────────────────────────────────────────────────
+const afterEvents = () => new Promise((done) => setTimeout(done, 0));
+// Another popup changes what is saved.
+const changeElsewhere = async (change, key = FOLLOWED) => {
+  change();
+  mock.storageChanged({ [key]: {} }, "local");
+  await afterEvents();
+};
+
+test("step 9a review what another popup saves or deletes is shown here too", async () => {
+  const { elements, sent } = await loadReader(READING);
+  await click(elements["read-page"]);
+  await click(elements["show-saved"]);
+  await press(elements.reading, "Follow");
+  await afterEvents();
+  assert.equal(elements.status.textContent, "Saved. You follow this policy now.", "our own change keeps its message");
+  assert.ok(savedText(elements).includes(PAGE_URL));
+  await changeElsewhere(() => { delete mock.store[FOLLOWED]; });
+  assert.equal(elements.status.textContent, "");
+  assert.equal(followText(elements).at(-1), "Follow");
+  assert.ok(!savedText(elements).includes(PAGE_URL));
+  await changeElsewhere(() => { mock.store[FOLLOWED] = { title: "P", versions: [{ at: 1, blocks: [] }] }; });
+  assert.equal(followText(elements).at(-1), "Unfollow");
+  const reads = mock.storageGetCalls.length;
+  await changeElsewhere(() => {}, "autoReject");
+  mock.storageChanged({ [FOLLOWED]: {} }, "session");
+  await afterEvents();
+  assert.equal(mock.storageGetCalls.length, reads, "other changes are ignored");
+  assert.equal(sent.length, 1, "the page is not read again");
+});
+
+test("step 9a review a change during an action is shown when the action is done", async () => {
+  const { elements } = await loadReader(READING);
+  await click(elements["read-page"]);
+  let release;
+  mock.setImpl = (next) => new Promise((done) => { release = () => { Object.assign(mock.store, next); done(); }; });
+  const saving = press(elements.reading, "Follow");
+  try {
+    while (!release) await afterEvents();
+    mock.storageChanged({ [FOLLOWED]: {} }, "local");
+    await afterEvents();
+    assert.equal(followText(elements).at(-1), "Follow", "nothing is drawn during the action");
+  } finally {
+    release?.();
+    await saving;
+  }
+  await afterEvents();
+  assert.equal(followText(elements).at(-1), "Unfollow");
+  assert.equal(elements.status.textContent, "Saved. You follow this policy now.");
+});
+
+test("step 9a review a change during another action is not forgotten", async () => {
+  const { elements } = await loadReader(READING);
+  await click(elements["read-page"]);
+  await press(elements.reading, "Follow");
+  await afterEvents();
+  let release;
+  mock.setImpl = (next) => new Promise((done) => { release = () => { Object.assign(mock.store, next); done(); }; });
+  elements["auto-reject"].checked = false;
+  const saving = elements["auto-reject"].listeners.change();
+  try {
+    while (!release) await afterEvents();
+    await changeElsewhere(() => { delete mock.store[FOLLOWED]; });
+    assert.equal(followText(elements).at(-1), "Unfollow", "nothing is drawn during the action");
+  } finally {
+    release?.();
+    await saving;
+  }
+  await afterEvents();
+  assert.equal(followText(elements).at(-1), "Follow");
+});
+
+test("step 9a review hidden text is saved as it was, and each Unfollow has its own policy", async () => {
+  const { elements } = await loadReader({ ...READING, hiddenText: true });
+  await click(elements["read-page"]);
+  await press(elements.reading, "Follow");
+  assert.equal(mock.store[FOLLOWED].versions[0].hiddenText, true);
+  mock.store["followed:https://a.test/p"] = "damaged";
+  await click(elements["show-saved"]);
+  const buttons = byTag(elements.saved, "button").filter((button) => button.textContent === "Unfollow");
+  assert.equal(buttons.length, 2);
+  await click(buttons[1]);
+  assert.deepEqual(Object.keys(mock.store).filter((key) => key.startsWith("followed:")), ["followed:https://a.test/p"]);
+});
+
+test("step 9a review the comparison goes away when one cookie takes the place of another", async () => {
+  const { elements, sent } = await loadReader(COOKIE_READING, { cookies: [baseCookie("_ga", ".example.com")] });
+  await click(elements["read-page"]);
+  assert.equal(groupsOf(elements).length, 1);
+  routeMessages(() => ({ ok: true }));
+  mock.cookies = [baseCookie("_gid", ".example.com")];
+  await click(byTag(sectionFor(elements, "Analytics"), "button").find((button) => button.textContent === "Allow"));
+  assert.deepEqual(groupsOf(elements), []);
+  assert.equal(sent.length, 1);
 });

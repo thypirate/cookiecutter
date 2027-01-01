@@ -2902,7 +2902,7 @@ test("policy change in curated banner, exact length cutoff and name alone",()=>{
   const short=h("div",{className:"privacy-banner"},"Cookies "+"x".repeat(1992-3),h("button",{},"OK"));
   const ctrl=runContentScript(makeDocument({bodyChildren:[changes,named,long,short]}),{easylistHide:[".privacy-banner",".HU-cookie-policy"]});
   ctrl.advance(8000);
-  assert.deepEqual([changes,named,long,short].map(x=>isDisplayNone(x)),[false,true,false,true]);
+  assert.deepEqual([changes,named,long,short].map(x=>isDisplayNone(x)),[false,false,false,true]);
 });
 
 test("step 5b round 2 an uncertain picture label inside Reject does not click", () => {
@@ -3189,7 +3189,7 @@ test("step 8d review a dialog about friends, devices or edits is not rejected", 
   };
   assert.equal(vendor("Friend requests"), 0);
   assert.equal(vendor("Hello", { "aria-label": "Team invitations" }), 0);
-  for (const heading of ["Your choice", "Ihre Privatsphäre", "We value your privacy"]) assert.equal(vendor(heading), 1, heading);
+  for (const heading of ["Your cookie choice", "Ihre Privatsphäre", "We value your privacy"]) assert.equal(vendor(heading), 1, heading);
 });
 
 test("step 8d review a policy or an article in a banner's container stays", () => {
@@ -3210,4 +3210,86 @@ test("step 8d review a policy or an article in a banner's container stays", () =
     box({}, h("div", fixed, h("h2", {}, "Cookie policy"), h("button", {}, "OK"))),
   ];
   for (const match of hide) assert.equal(hiddenAfterWait([match], match), true, match.textContent);
+});
+
+// ── Review of step 9a ───────────────────────────────────────────────────────
+const askedClicks = (copy, { attrs = {}, button = {}, change = () => {}, around = {} } = {}) => {
+  const reject = h("button", button, "Reject all");
+  const panel = h("section", { attrs: { role: "dialog", ...attrs }, ...around }, ...copy, h("button", {}, "Accept all"), reject);
+  change(reject, panel);
+  const doc = makeDocument({ bodyChildren: [panel] });
+  runContentScript(doc).advance(1000);
+  return totalClicks(doc);
+};
+const sentences = (...texts) => askedClicks(texts.map((text) => h("p", {}, text)));
+
+test("step 9a review every word after we use cookies must be a word of cookie banners", () => {
+  for (const text of [
+    "Choose which invitees to admit.", "Choose your invitees.", "These invitees want access to your personal data.",
+    "Three new devices want access to your personal data.", "Share your personal data with Anna.", "Choose which vendor to hire.",
+    "Our partners store your parcels on this device.", "Share your files with these users.",
+  ]) assert.equal(sentences("We use cookies.", text), 0, text);
+  assert.equal(sentences("We use cookies and these people want access to your data."), 0, "also in the first sentence");
+  for (const text of [
+    "We store data on your device.", "We and our 842 partners store and/or access information on a device.",
+    "You can change your choices at any time in our privacy policy.", "With your agreement, we improve your experience.",
+    "Some are essential, others help us to measure visits and personalise ads.", "If you don’t agree, only the necessary ones are used for this site’s functions.",
+  ]) assert.equal(sentences("We use cookies.", text), 1, text);
+});
+
+test("step 9a review a vendor's container about something else is not rejected", () => {
+  const clicksOf = (attrs, ...inside) => {
+    const box = h("div", { id: "onetrust-consent-sdk", attrs: { role: "dialog", ...attrs } }, ...inside, h("button", { id: "onetrust-reject-all-handler" }, "Reject all"));
+    const doc = makeDocument({ bodyChildren: [box] });
+    runContentScript(doc).advance(1000);
+    return totalClicks(doc);
+  };
+  assert.equal(clicksOf({}, h("p", {}, "Friend requests")), 0, "paragraph");
+  assert.equal(clicksOf({}, h("h2", {}, "Payment approvals")), 0, "heading");
+  assert.equal(clicksOf({}, h("p", {}, "Payments"), h("a", {}, "Privacy")), 0, "a link is no topic");
+  assert.equal(clicksOf({ "aria-labelledby": "what" }, h("span", { id: "what" }, "Friend requests"), h("p", {}, "We use cookies.")), 0, "name");
+  assert.equal(clicksOf({ "aria-labelledby": "gone" }, h("p", {}, "We use cookies.")), 0, "missing name");
+  for (const text of ["We use cookies.", "Nous utilisons des cookies.", "Wir schätzen Ihre Privatsphäre", "クッキーを使用します", "Valoramos su privacidad"]) {
+    assert.equal(clicksOf({}, h("p", {}, text)), 1, text);
+  }
+  assert.equal(clicksOf({}), 1, "no words yet");
+});
+
+test("step 9a review a faded, shrunk or same-coloured Reject is not clicked", () => {
+  const copy = () => [h("p", {}, "We use cookies for analytics.")];
+  const styled = (style) => askedClicks(copy(), { change: (reject) => Object.assign(reject.computedStyle, style) });
+  for (const style of [
+    { filter: "opacity(0)" }, { color: "color(srgb 0 0 0 / 0)" }, { color: "rgba(0, 0, 0, 0.1)" }, { color: "transparent" },
+    { color: "rgb(255, 255, 255)", backgroundColor: "rgb(255, 255, 255)" }, { color: "rgb(250, 250, 250)" },
+    { color: "rgb(0, 0, 0)", webkitTextFillColor: "rgb(20, 20, 20)", backgroundColor: "rgb(10, 10, 10)" },
+  ]) assert.equal(styled(style), 0, JSON.stringify(style));
+  for (const style of [
+    { filter: "none", color: "rgb(0, 0, 0)" }, { color: "rgb(255, 255, 255)", backgroundColor: "rgb(0, 100, 0)" },
+    { color: "rgb(255, 255, 255)", backgroundImage: "linear-gradient(red, blue)" }, { color: "rgb(255, 255, 255)", colorScheme: "dark" },
+    { color: "rgb(255, 255, 255)", backgroundColor: "rgba(0, 0, 0, 0.5)" }, { color: "oklch(0.5 0.1 200)" },
+  ]) assert.equal(styled(style), 1, JSON.stringify(style));
+  assert.equal(askedClicks(copy(), { change: (reject) => { reject.textRect = { top: 20, bottom: 22 }; } }), 0, "shrunk letters");
+  assert.equal(askedClicks(copy(), { change: (reject) => { reject.textRect = { left: 0, right: 90 }; } }), 0, "cut on the left");
+  assert.equal(askedClicks(copy(), { around: { style: { opacity: "0.1" } } }), 0, "faded banner");
+  assert.equal(askedClicks(copy(), { around: { style: { filter: "opacity(0)" } } }), 0, "filtered banner");
+  const described = (attrs) => askedClicks([h("p", { id: "why" }, "We use cookies for analytics."), h("p", { id: "odd" }, "We use cookies if you accept them.")], { button: { attrs } });
+  assert.equal(described({ "aria-description": "Accept all cookies" }), 0);
+  assert.equal(described({ "aria-describedby": "odd" }), 0);
+  assert.equal(described({ "aria-describedby": "gone" }), 0);
+  assert.equal(described({ "aria-description": "Only necessary cookies stay", "aria-describedby": "why" }), 1);
+});
+
+test("step 9a review page text in a reused banner class stays", () => {
+  const box = (...inside) => h("div", { className: "cmplz-cookiebanner" }, ...inside);
+  const button = (text) => h("button", {}, text);
+  for (const match of [
+    box(h("strong", {}, "Privacy policy"), h("p", {}, "We sell your purchase history to advertisers."), button("Close")),
+    box(h("h2", {}, "Our interview"), h("p", {}, "Read the full text of the interview."), button("Download accepted manuscript")),
+    box(h("p", {}, "The cookie recipe of our readers."), button("Download accepted manuscript")),
+    box(h("strong", {}, "Cookie policy"), h("p", {}, "We keep cookies for seven years. ".repeat(20)), button("Close")),
+  ]) assert.equal(hiddenAfterWait([match], match), false, match.textContent.slice(0, 60));
+  for (const match of [
+    box(h("p", {}, "This site uses cookies."), button("Close")),
+    box(h("p", {}, "We use cookies for many things. ".repeat(20)), button("Accept all")),
+  ]) assert.equal(hiddenAfterWait([match], match), true, match.textContent.slice(0, 60));
 });

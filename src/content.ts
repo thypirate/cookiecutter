@@ -496,8 +496,53 @@
     });
   }
 
-  const NO_COLOR = /^(?:transparent|rgba\(.*,\s*0\))$/;
   const MIN_FONT = 6;
+  const MIN_OPACITY = 0.3;
+
+  function opacityOf(color: string): number {
+    if (color === "transparent") return 0;
+    const part = /^rgba\(.*,\s*([\d.]+)\)$/.exec(color) ?? /\/\s*([\d.]+)\)$/.exec(color);
+    return part ? parseFloat(part[1] ?? "") : 1;
+  }
+
+  function rgbOf(color: string): number[] | null {
+    const parts = /^rgba?\(([^)]*)\)$/.exec(color)?.[1]?.split(",").slice(0, 3).map(parseFloat);
+    return parts?.length === 3 && !parts.some(Number.isNaN) ? parts : null;
+  }
+
+  // The colour behind a text, when one plain colour is there. Null: unknown.
+  function colorBehind(el: PageElement): number[] | null {
+    let dark = false;
+    for (let node: DomNode | null = el; node && node.nodeType !== 9; node = parentOf(node)) {
+      const style = isElement(node) ? computedStyleOf(node) : null;
+      if (!style) continue;
+      if (!/^(?:none)?$/.test(style.backgroundImage || "")) return null;
+      if (/dark/.test(style.colorScheme || "")) dark = true;
+      const color = style.backgroundColor || "transparent";
+      if (opacityOf(color) === 0) continue;
+      return opacityOf(color) === 1 ? rgbOf(color) : null;
+    }
+    return dark ? null : [255, 255, 255];
+  }
+
+  function isInkUnseen(el: PageElement, style: CSSStyleDeclaration): boolean {
+    const ink = style.webkitTextFillColor || style.color || "";
+    if (!ink) return false;
+    if (opacityOf(ink) < MIN_OPACITY) return true;
+    const front = rgbOf(ink);
+    const back = front && colorBehind(el);
+    return Boolean(front && back && front.every((value, index) => Math.abs(value - (back[index] ?? 0)) < 24));
+  }
+
+  // Something around the button makes it almost clear. A fade ends, so the
+  // next look may see it.
+  function isFadedAround(el: PageElement): boolean {
+    for (let node = parentOf(el); node && node.nodeType !== 9; node = parentOf(node)) {
+      const style = isElement(node) ? computedStyleOf(node) : null;
+      if (style && (parseFloat(style.opacity) < MIN_OPACITY || /opacity|blur/.test(style.filter || ""))) return true;
+    }
+    return false;
+  }
 
   // Every piece of the label must lie inside the button, and inside each part
   // of the button that cuts off what does not fit.
@@ -509,6 +554,8 @@
         range.selectNodeContents(node);
         return [...range.getClientRects()].some(({ left, right, top, bottom }) => {
           const middle = (top + bottom) / 2;
+          // A transform can make the letters tiny.
+          if (bottom - top < MIN_FONT) return true;
           return boxes.some((box) => left < box.left - 2 || right > box.right + 2 || middle < box.top || middle > box.bottom);
         });
       }
@@ -534,18 +581,18 @@
       height < 2 ||
       !/^(?:none)?$/.test(style.clipPath || "") ||
       !/^(?:auto)?$/.test(style.clip || "") ||
-      parseFloat(style.opacity) < 0.3 ||
+      !/^(?:none)?$/.test(style.filter || "") ||
+      parseFloat(style.opacity) < MIN_OPACITY ||
       parseFloat(style.fontSize) < MIN_FONT ||
       Math.abs(parseFloat(style.textIndent)) > 40 ||
-      NO_COLOR.test(style.color || "") ||
-      NO_COLOR.test(style.webkitTextFillColor || "")
+      isInkUnseen(el, style)
     );
   }
 
   // A part of the button may say something else than its text. A label kept
   // elsewhere, in a slot or in a shadow root counts as different: we cannot be sure.
   function hasOtherLabel(el: PageElement, norm: string): boolean {
-    if (hasUnseenLabel(el) || hasPicture(el) || isTextCut(el)) return true;
+    if (hasUnseenLabel(el) || hasPicture(el) || isTextCut(el) || isFadedAround(el)) return true;
     const box = el.getBoundingClientRect();
     for (const child of safeQueryAll(el, "*")) {
       if (hasPicture(child)) return true;
@@ -570,6 +617,9 @@
     const norm = normalizeText(rawVisible);
     if (!norm) return null;
     if (hasOtherLabel(el, norm)) return null;
+    // A description may add words, but not say "accept".
+    const described = referencedText(el, "aria-describedby");
+    if (described === null || ACCEPT_VETO.test(`${attr(el, "aria-description") || ""} ${described}`)) return null;
     if (hasAttr(el, "title")) {
       const rawTitle = attr(el, "title");
       if (hasInvisibleChars(rawTitle)) return null;
@@ -735,15 +785,60 @@
   const CATEGORY_HEADING =
     /^(?:(?:strictly|always|and|or|&) ?|(?:necessary|essential|required|active|functional|functionality|preferences?|settings|analytics?|analytical|statistics?|statistical|performance|measurement|marketing|advertising|ads|targeting|tracking|personali[sz]ation|social media|unclassified|optional)\b ?)+$/;
 
-  // A sentence after "we use cookies" must be one that cookie banners have.
-  // "Data", "site" or "device" alone fit any dialog, so they do not count.
+  // A sentence after "we use cookies" must be one that cookie banners have. It
+  // needs one of these words or forms. "Data", "site" or "device" alone do not count.
   const BANNER_WORDS =
-    /privacy|consent|\btrack|personal|partner|vendor|third.part|advert|\bads\b|analy|statisti|marketing|preference|setting|\bchoices?\b|\bchoose\b|experience|traffic|brows|polic|learn more|read more|more info|find out|any ?time|necessary|essential|function|technolog|improve|measur|text files|can (?:always )?change|withdraw/;
+    /\bstor(?:e|es|ed|ing)\b.*\bdevices?\b|privacy|consent|\btrack|personal|partner|vendor|third.part|advert|\bads\b|analy|statisti|marketing|preference|setting|\bchoices?\b|\bchoose\b|experience|traffic|brows|polic|learn more|read more|more info|find out|any ?time|necessary|essential|function|technolog|improve|measur|text files|can (?:always )?change|withdraw/;
+  // And it may have no word that is not here. A new word can change what it asks.
+  const BANNER_TEXT = new Set(
+    (
+      "a about above access accessed accessing accept accepted accepting accurate accurately across actively ad address addresses ads advert advertise advertisement " +
+      "advertisements advertiser advertisers advertising adverts after again against aggregate aggregated agree agreeing agreement all allow allowed allowing also " +
+      "always am an analyse analysed analyses analysing analysis analytical analytics analyze analyzed analyzing and anonymised anonymized anonymous " +
+      "anonymously any anytime applied apply are as at audience audiences available back banner base based basis be because been before behavior behaviour being below " +
+      "best better between both bottom browse browser browsers browsing but button buttons by campaign campaigns can cannot categories category certain " +
+      "change changed changes changing characteristics choice choices choose clicking click close collect collected collecting collection combine " +
+      "combined computer consent consents content continue continued continuing control controls could create creation customise customised customize " +
+      "customized data decision decisions decline declining default depending describe described detail detailed details develop development device " +
+      "devices did different disable disabled disabling display displayed displaying do does doing don't each effect either enable enabled enables " +
+      "enabling enhance enhanced enhancing ensure essential etc even every everything exact example except experience experiences explain explained " +
+      "explicit features few file files find first first-party following footer for from full fully function functional functionalities functionality " +
+      "functioning functions further general geolocation get give given giving go has have having help helping helps here how however i icon id ids " +
+      "identification identifier identifiers identify if important improve improved improvement improvements improving in include includes including " +
+      "individual individually information insight insights interact interaction interactions interest interests internet into ip is it it's its just keep " +
+      "kind kinds know known later law learn learned leave leaving legal legitimate less let like limited link linked maintain links language list listed load loaded " +
+      "loading longer look made mainly make makes making manage managed management managing manner many marketing may means measure measured measurement " +
+      "measurements measuring media might mind mobile modify more most much must navigate navigation necessary need needed needs network networks neither " +
+      "never no non non-essential non-necessary nor not nothing now number object of off offer offered offers on once one ones only operate operates " +
+      "operating operation optimal optimise optimising optimize optimized optimizing option optional options or order other others otherwise our out " +
+      "outside own page pages part parties partner partners party per perform performance performing permission permit personal personalisation " +
+      "personalise personalised personalising personalization personalize personalized personalizing place placed please policies policy possible " +
+      "powerful precise prefer preference preferences preferred previously privacy process processed processing product products profile profiles " +
+      "profiling proper properly protect provide provided provider providers provides providing purpose purposes read reading reasons refuse refused " +
+      "refusing real-time regarding reject rejected rejecting relating relevant rely remember remembering remembers require required research respect respects " +
+      "retain return right rights run running safe same save saving scanning screen search secure securely security see select selected selecting " +
+      "selection serve served service session sessions services set sets setting settings several share shared shares sharing should show showing shown similar similarly " +
+      "simply since site site's sites small smooth smoothly so social some specific specified standard statistical statistics still storage store " +
+      "stored stores storing strictly such support supports sure switch tailor tailored target targeted targeting technical technically technologies " +
+      "technology text than thank that that's the their them then there these they they're they've third third-party this those through time times to toggle too tool " +
+      "tools top track tracked tracker trackers tracking traffic transfer transferred turn type types under understand unique unless until up us usage " +
+      "use used useful user user's users uses using value various vendor vendors version very via view viewing visit visited visiting visitor visitors " +
+      "visits was way ways we we'd we'll we're we've web website website's websites welcome well were what when where whether which while who why will " +
+      "window wish with withdraw withdrawal withdrawing withdrawn within without won't work working works would year years yes yet you you'd you'll " +
+      "you're you've your yours"
+    ).split(" ")
+  );
+
+  function isBannerSentence(text: string): boolean {
+    if (!BANNER_WORDS.test(text)) return false;
+    return (text.replace(/’/g, "'").match(/\p{L}[\p{L}\p{N}'-]*/gu) || []).every((word) => BANNER_TEXT.has(word.replace(/['-]+$/, "")));
+  }
+
   const OTHER_SUBJECT =
     /\b(?:payments?|orders|messages?|subscriptions?|newsletters?|accounts?|purchases?|deliver\w*|comments?|calls?|passwords?|edits?|photos?|documents?)\b/;
   // A dialog about these is never a cookie banner, also not in a sentence with "cookies".
   const OTHER_DECISION =
-    /\b(?:pending|invit(?:e|es|ed|ation|ations)|friends?|bookings?|reservations?|invoices?|members?|meetings?|requests?|teams?|followers?)\b/;
+    /\b(?:pending|invit\w*|friends?|bookings?|reservations?|invoices?|members?|meetings?|requests?|teams?|followers?|approvals?|admi(?:t|ts|tted|ssions?)|wants? (?:to )?access)\b/;
 
   function asksForSomethingElse(text: string): boolean {
     for (const [, noun] of text.matchAll(ANSWERS)) if (!ANSWERED.test(noun ?? "")) return true;
@@ -774,7 +869,7 @@
         if (asksForSomethingElse(text) || OTHER_DECISION.test(text)) return false;
         if (hasPhrase(text, "we use cookies")) found = true;
         else if (COOKIE_TOPIC.test(text)) continue;
-        else if (!found || text.includes("?") || !BANNER_WORDS.test(text) || OTHER_SUBJECT.test(text)) return false;
+        else if (!found || text.includes("?") || !isBannerSentence(text) || OTHER_SUBJECT.test(text)) return false;
       }
     }
     return found;
@@ -855,6 +950,16 @@
     );
   }
 
+  // What a vendor's banner is about, in the languages of the reject labels.
+  const VENDOR_TOPIC =
+    /privacy|privacidad|privacidade|privat|datenschutz|confidentialit|vie privée|consent|consenso|einwillig|zustimm|personal data|プライバシー|同意/;
+
+  // The words of a container without its controls. None yet: the button decides.
+  function isVendorText(node: PageElement): boolean {
+    const text = normalizeText(shownText(node, true));
+    return !/\p{L}/u.test(text) || COOKIE_WORD.test(text) || VENDOR_TOPIC.test(text);
+  }
+
   function vendorContainerFor(el: PageElement, vendor: VendorRule): boolean {
     let paired = false;
     let node = parentOf(el);
@@ -869,7 +974,9 @@
         if (matchesAny(node, vendor.containers)) {
           // A page may use a vendor's names for a dialog about something else.
           if (subtreeMatches(node, (part) => isHeading(part) && OTHER_DECISION.test(normalizeText(shownText(part))))) return false;
-          if (OTHER_DECISION.test(normalizeText(attr(node, "aria-label")))) return false;
+          const name = referencedText(node, "aria-labelledby");
+          if (name === null || OTHER_DECISION.test(`${normalizeText(attr(node, "aria-label"))} ${name}`)) return false;
+          if (!isVendorText(node)) return false;
           paired = true;
         }
       }
@@ -1039,21 +1146,23 @@
     "i"
   );
   const LONG_TEXT = 2000;
+  const SHORT_NOTE = 400;
   const POLICY_HEADING =
     /\b(?:policy|policies|notice|statement|how long|retention|rights|what (?:data|information|we)|how we|política|politique|informativa)\b|richtlinie|erklärung/i;
   const CLOSE_LABEL =
     /^(?:[x×✕✖]|(?:close|dismiss|hide)(?: (?:this|the))?(?: cookie| privacy)?(?: (?:banner|notice|message|window|pop-?up|dialog))?|(?:ok,? |yes,? )?i understand|understood|got it|fechar|cerrar|entendi|entendido|fermer|j'ai compris|compris|schließen|verstanden|chiudi|(?:ho )?capito)[.!]?$/i;
 
-  function shownText(node: DomNode | null | undefined): string {
+  function shownText(node: DomNode | null | undefined, withoutControls = false): string {
     if (!node) return "";
     if (node.nodeType === 3) return node.textContent || "";
     if (node.nodeType === 1) {
       if (SKIP_COPY_TAGS.has(tagOf(node as PageElement))) return "";
       if (isHiddenByStyle(node as PageElement)) return "";
-      if (node.shadowRoot) return shownText(node.shadowRoot);
+      if (withoutControls && isControlLabelElement(node as PageElement)) return "";
+      if (node.shadowRoot) return shownText(node.shadowRoot, withoutControls);
     }
     let text = "";
-    for (const child of shownChildrenOf(node)) text += " " + shownText(child);
+    for (const child of shownChildrenOf(node)) text += " " + shownText(child, withoutControls);
     return text;
   }
 
@@ -1074,10 +1183,17 @@
     return text;
   }
 
-  // A banner floats above the page or has a button to answer or close it.
-  // Text of the page does neither. One floating button in it does not count.
-  function looksLikeLayer(el: PageElement): boolean {
-    return isInLayer(el) || hasAnswerButton(el) || !textBelowLayers(el).trim();
+  // A banner floats above the page. One floating button in it does not count.
+  // In the page it must be about cookies and have a button to answer. A short
+  // note may have a button to close it instead.
+  function looksLikeLayer(el: PageElement, text: string): boolean {
+    if (isInLayer(el) || !textBelowLayers(el).trim()) return true;
+    if (!COOKIE_WORD.test(text) || !hasAnswerButton(el)) return false;
+    return text.length <= SHORT_NOTE || subtreeMatches(el, (part) => isAnswerButton(part) && !CLOSE_LABEL.test(answerLabel(part)));
+  }
+
+  function answerLabel(el: PageElement): string {
+    return normalizeText(visibleTextOf(el)) || normalizeText(attr(el, "aria-label") || attr(el, "title"));
   }
 
   function hasAnswerButton(el: PageElement): boolean {
@@ -1100,8 +1216,8 @@
       (attr(el, "role") || "").trim().toLowerCase() === "button" ||
       (tag === "input" && /^(?:button|submit)$/i.test(attr(el, "type") || ""));
     if (!isButton || !isVisibleInTree(el, false)) return false;
-    const label = normalizeText(visibleTextOf(el)) || normalizeText(attr(el, "aria-label") || attr(el, "title"));
-    if (/\b(?:terms|view|read|show)\b/.test(label)) return false;
+    const label = answerLabel(el);
+    if (/\b(?:terms|view|read|show|download)\b/.test(label)) return false;
     return VENDOR_REJECT_LABELS.has(label) || ACCEPT_VETO.test(label) || CLOSE_LABEL.test(label);
   }
 
@@ -1118,7 +1234,7 @@
     // A policy text may use a banner's name. In the page we always leave it, and
     // above the page if it has no answer button.
     if (hasPolicyHeading(el) && (!hasAnswerButton(el) || (!isInLayer(el) && textBelowLayers(el).trim()))) return true;
-    if (text && !looksLikeLayer(el)) return true;
+    if (text && !looksLikeLayer(el, text)) return true;
     if (matchesAny(el, HIDE_SELECTORS)) return false;
     if (text.length > LONG_TEXT) return true;
     if (!text) return false;

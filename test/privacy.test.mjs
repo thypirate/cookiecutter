@@ -39,6 +39,7 @@ const EXPECTED_PACKAGED = [
   "src/browser.js",
   "src/content.js",
   "src/cookie-db.js",
+  "src/follow.js",
   "src/icons/icon128.png",
   "src/icons/icon16.png",
   "src/icons/icon32.png",
@@ -467,6 +468,21 @@ test("step 8d review the popup and the reader know only two page messages", () =
   assert.equal(read("src/reader.js").match(/\btype\b/g).length, 3, "read once, compared twice");
 });
 
+test("step 9a page text is saved in one place, and only the popup can ask for it", () => {
+  const follow = read("src/follow.js");
+  for (const call of ["set({ [key]: record })", "remove(PREFIX + address)", "clear()"]) {
+    assert.equal(follow.split(`browser.storage.local.${call}`).length, 2, call);
+  }
+  assert.equal(follow.match(/\.storage\b/g).length, 6, "two reads, three writes and one listener");
+  assert.doesNotMatch(follow, /sendMessage|console|browser\.(?:tabs|cookies|runtime)/);
+  for (const file of ["background", "content", "reader", "popup", "storage", "page", "policy-rules", "policy-cookies", "cookie-db", "ai"]) {
+    const source = read(`src/${file}.js`);
+    assert.equal(source.includes('"./follow.js"'), file === "popup", file);
+    assert.doesNotMatch(source, /\.\s*clear\s*\(|followed:/, file);
+  }
+  assert.doesNotMatch(read("src/popup.js"), /\.\s*storage\b|\[\s*["'`]storage/);
+});
+
 test("step 8a the scanner allows one exact page message, in the popup only", () => {
   assert.equal(read("src/popup.js").split(PAGE_MESSAGE).length, 2, "sent in one place");
   const allowed = `await ${PAGE_MESSAGE};`;
@@ -787,6 +803,7 @@ globalThis.chrome = {
     getAllCookieStores: async () => [{ id: "0", tabIds: [1] }],
   },
   storage: {
+    onChanged: { addListener() {} },
     local: {
       get: async () => ({ autoReject: true }),
       set: async () => {
@@ -840,6 +857,8 @@ async function loadPopup(tabsQuery) {
     "read-page": makePopupElement(),
     "find-pages": makePopupElement(),
     reading: makePopupElement(),
+    "show-saved": makePopupElement(),
+    saved: makePopupElement(),
   };
   globalThis.document = {
     getElementById: (id) => elements[id],
@@ -1262,7 +1281,7 @@ test("step 4b2 no source file reads a value field", () => {
     (name) => name.endsWith(".ts") && !name.endsWith(".d.ts") && name !== "content.ts"
   );
   assert.deepEqual(files.sort(), [
-    "ai.ts", "background.ts", "browser.ts", "cookie-db.ts", "page.ts", "policy-cookies.ts", "policy-rules.ts", "popup.ts", "reader.ts", "storage.ts",
+    "ai.ts", "background.ts", "browser.ts", "cookie-db.ts", "follow.ts", "page.ts", "policy-cookies.ts", "policy-rules.ts", "popup.ts", "reader.ts", "storage.ts",
   ]);
   for (const name of files) assert.deepEqual(findValueReads(readProject(`src/${name}`)), [], name);
 });

@@ -411,6 +411,7 @@ test("step 8d review a wide picture in a sentence leaves a gap, an icon does not
   for (const tag of ["img", "svg"]) {
     assert.equal(read(tag), "We sell your data.");
     assert.equal(read(tag, { width: 70, height: 22 }), "We […] sell your data.");
+    assert.equal(read(tag, { width: 40, height: 20 }), "We […] sell your data.");
   }
 });
 

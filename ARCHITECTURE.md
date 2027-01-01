@@ -55,7 +55,8 @@ browser. Shared declarations live in `src/types.d.ts` and
 
 ### `manifest.json` — the wiring
 Manifest V3. Declares:
-- **Permissions:** `cookies` (read/delete), `storage` (save decisions), and
+- **Permissions:** `cookies` (read/delete), `storage` (save decisions and
+  followed policies), and
   `<all_urls>` host access (also exposes the active tab URL without `tabs`).
 - **Background:** the built ES-module service worker (`src/background.js`),
   emitted from `src/background.ts`.
@@ -151,6 +152,8 @@ fresh copy of the EasyList file to update.
 
 ### `src/storage.ts` — the decision model
 The single source of truth, persisted in `chrome.storage.local`.
+`src/follow.ts` keeps its own `followed:<address>` keys in the same
+`storage.local` and uses the same lock. `getState()` does not read them.
 
 - **`DEFAULT_POLICY`** — the global default decision per category.
 - **`getState()`** → `{ policy, storedPolicy, siteChoices, siteChoiceAcks, policyAcks, autoReject }`.
@@ -330,7 +333,9 @@ popup using two paths that share one safety check:
    skipped. So is a button when a part inside it has another `alt`, `title` or
    `aria-label`, a slot, a shadow root or an `aria-labelledby`, when the style
    sheet adds words to it, or when its text is transparent, tiny, cut away or
-   outside the button. The place of each piece of text is measured. A picture,
+   outside the button. That includes a filter, a transform that shrinks the
+   letters, letters in the colour behind them, and a faded part around the
+   button. A description that says “accept” or cannot be found also stops it. The place of each piece of text is measured. A picture,
    canvas, frame or background picture in a button, also one that the style sheet
    adds before or after it, may show other words, so that button is skipped too. Text in footer, aside, contentinfo or
    complementary boilerplate is excluded unless it is the panel itself. A
@@ -339,10 +344,13 @@ popup using two paths that share one safety check:
    before “we use cookies”
    and every question must be about cookies, privacy or consent. Each later
    sentence must be about that too, or use a word that cookie banners have
-   (`BANNER_WORDS`) and name no other subject (`OTHER_SUBJECT`). Words such as
+   (`BANNER_WORDS`), have no word outside the list `BANNER_TEXT`, and name no
+   other subject (`OTHER_SUBJECT`). Words such as
    “data” or “site” alone do not count. Requests, invitations, bookings and the
    like (`OTHER_DECISION`) always stop the click, also beside “cookies” and, in a
-   heading or name, in a vendor's own container. A sentence that
+   heading or name, in a vendor's own container. If that container has words
+   beside its controls, one must be about cookies, privacy or consent
+   (`COOKIE_WORD`, `VENDOR_TOPIC`, in several languages). A sentence that
    asks to accept, reject or approve something else, such as invitations, also
    stops the click. A colon,
    semicolon, dash, bar or new line also ends a sentence. Slotted text counts where it is shown.
@@ -367,7 +375,9 @@ popup using two paths that share one safety check:
    “Cookie Policy”, “Privacy notice” or “How long we keep your data” always keeps
    it, whatever buttons it has. An
    empty backdrop hides too. Curated containers may be longer and need no cookie
-   words, but one with text must float or have an answer button too. Any container with such a heading and no answer button stays, also a
+   words when they float. In the page, one with text must use a word for cookies
+   and have an answer button; a button that only closes counts up to 400
+   characters. Any container with such a heading and no answer button stays, also a
    curated or floating one. “Close account” is not an answer button. It never changes page scroll, so a site that locked scrolling for its
    banner may stay locked after hiding.
 
@@ -415,7 +425,10 @@ characters, more than 500,000 characters, more than 200,000 nodes or more than
 400 levels. If hidden text reaches 500 characters, the popup tells the user.
 The answer contains the page address, title (cut with “…” after 300
 characters), language, `hiddenText`, `gaps` and the text blocks. It is
-held only in the popup: it is not saved, logged or sent anywhere.
+held only in the popup. It is never logged or sent, and is saved only when the
+user presses **Follow**. The browser then tells every open part of the
+extension about the change, also `content.ts` in other tabs, which ignores it.
+Web pages cannot see it.
 
 For `find-privacy-pages`, the reader looks through the whole page, including
 menus, banners and open shadow roots, but leaves out links that cannot be seen
@@ -460,7 +473,9 @@ This popup-only module is pure: cookie names and page text blocks go in, and
 one match for each name comes out. A whole name must have the same capitals and
 no letter, digit or `_` joined to it, also not with signs such as `--` or `+`
 between them. With only a sign beside it, such as a footnote star, the result is
-"We cannot tell". A placeholder form can only match a longer name when its part
+"We cannot tell". The same is said for other signs between letters, such as `!`
+or `|`. A placeholder form with something joined to either side is another name.
+A placeholder form can only match a longer name when its part
 before the placeholder has at least four characters, and words in brackets must
 say that they stand for something, such as `<container id>`. A name without `_`
 that is short, a known brand or an ordinary word counts as named only when it is
@@ -474,6 +489,22 @@ cookie does or that the site hides something.
 
 The page is compared only when `explainPolicy()` accepts it as an English
 privacy or cookie policy.
+
+### `src/follow.ts` — followed policies
+This popup-only module is the only place that saves page text. It accepts an
+address only when `addressToFollow()` can keep its origin and path without a
+query, a `#/` or `#!` fragment, or a user name or password. The decoded path may
+have only letters, digits, spaces and a few signs, so a session, a mail address
+or an escaped query is refused. So is a long mix of letters and digits. A plain
+name in a path cannot be recognised; the popup shows the address first. Each address is
+stored once as a
+`{ title, versions: [{ at, blocks, hiddenText, gaps }] }` record with one
+version for now. The record is limited to 256 KiB and all followed policies to
+5 MiB, counted in UTF-8 bytes with their keys. A save never replaces, cuts or
+pushes out another record. Damaged records are still listed so that they can be
+deleted. `onFollowedChange()` tells the popup when a policy was saved or deleted,
+also by another popup. `deleteEverything()` clears all of `storage.local`, including answers
+and settings; after that the defaults count again.
 
 ### `src/ai.ts` — disabled AI assist stub
 For cookies that land in `unknown`, this is a **stub**: `callModel()` returns
@@ -552,6 +583,13 @@ the listed names as "Named here", "Maybe meant here", "We cannot tell" and
 "Name not found", with a quote from the page. Cookies already deleted are not
 compared. When the listed names change, the comparison goes away and the popup
 asks for a new click; it does not read the page again by itself.
+
+The **Follow** section appears only for an accepted explanation. A new page
+takes it away. **What is saved here** also works without a web page. It lists
+followed policies and asks for a second click before **Delete everything**.
+Follow, Unfollow, listing and deleting all use the shared busy state. When
+another popup changes what is saved, the section and an open list are drawn
+again and an old message goes away. During an action that waits until the end.
 
 Link results show each visible name, the full address and one **Open** button.
 The English-only limit is said when no links are found. The popup also says

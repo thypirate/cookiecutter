@@ -18,10 +18,14 @@ const STARTS_AS_NAME = /^[\p{L}\p{N}\p{M}_]/u;
 // Words in brackets must say that they stand for something, such as an id.
 const STANDS_FOR =
   "[\\p{L}\\p{N} _-]{0,30}(?<![\\p{L}\\p{N}])(?:id|uid|uuid|guid|ids|name|number|key|hash|code|token|domain|site|host|property|container|measurement|stream|random|string|value|x+|n)";
+// A sign that joins two parts. Spaces, brackets, quotes and commas do not.
+const JOINS = "[^\\s\\p{L}\\p{N}\\p{M}_,;:()\"'“”‘’«»<>\\[\\]{}/\\\\…—–·•、。]";
 const PATTERN = new RegExp(
-  "(?<![\\p{L}\\p{N}\\p{M}_.-])([\\p{L}\\p{N}_.-]{3,60}[_.-])" +
+  `(?<![\\p{L}\\p{N}\\p{M}_.-])(?<![\\p{L}\\p{N}\\p{M}_]${JOINS}{1,9})` +
+    "([\\p{L}\\p{N}_.-]{3,60}[_.-])" +
     `(?:\\*|#|x{2,}|X{2,}|<${STANDS_FOR}>|\\{${STANDS_FOR}\\}|\\[${STANDS_FOR}\\])` +
-    "(?![-.+*#~$&%=@<{\\[]{0,9}[\\p{L}\\p{N}\\p{M}_])",
+    `(?!(?:${JOINS}|[<{\\[]){0,9}` +
+    "[\\p{L}\\p{N}\\p{M}_])",
   "giu"
 );
 // Well-known names that are written like a cookie name.
@@ -39,6 +43,9 @@ function isOrdinary(name: string): boolean {
 type Place = [start: number, end: number];
 type Find = (text: string) => Place | null;
 
+const JOINED_BEFORE = new RegExp(`${JOINS}+$`, "u");
+const JOINED_AFTER = new RegExp(`^${JOINS}+`, "u");
+
 // yes: the whole name. maybe: a sign is joined to it, such as a footnote star.
 // no: it is a part of a longer name.
 function wholeAt(text: string, start: number, end: number): "yes" | "maybe" | "no" {
@@ -46,6 +53,8 @@ function wholeAt(text: string, start: number, end: number): "yes" | "maybe" | "n
   const after = text.slice(end, end + 20);
   if (ENDS_IN_NAME.test(before.replace(/[-.+*#~$&%=@]+$/, ""))) return "no";
   if (STARTS_AS_NAME.test(after.replace(/^[-.+*#~$&%=@]+/, ""))) return "no";
+  // "_ga|_gid" can be a list, "_ga!old" one name. We cannot tell.
+  if (ENDS_IN_NAME.test(before.replace(JOINED_BEFORE, "")) || STARTS_AS_NAME.test(after.replace(JOINED_AFTER, ""))) return "maybe";
   // "_ga_*" stands for longer names than "_ga_".
   if (/^[*#<{[]/.test(after) && /[_.-]$/.test(text.slice(start, end))) return "no";
   if (/^[-.]+[*#<{[]/.test(after)) return "no";

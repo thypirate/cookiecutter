@@ -66,6 +66,8 @@ setLocksAvailable(true);
 
 export function reset() {
   mock.store = {};
+  mock.removeKeyImpl = null;
+  mock.clearImpl = null;
   mock.cookies = [];
   mock.removed = [];
   mock.removeAttempts = [];
@@ -92,6 +94,7 @@ export function reset() {
 
 const snapshot = (keys) => {
   const out = {};
+  if (keys === null) return { ...mock.store };
   const arr = Array.isArray(keys) ? keys : [keys];
   for (const k of arr) if (k in mock.store) out[k] = mock.store[k];
   return out;
@@ -186,6 +189,10 @@ const getAllMatches = (cookie, details) => {
     : sameTopSite(cookie.partitionKey, key);
 };
 
+// Every open extension page hears about a change, also its own.
+const storeChanged = (keys) =>
+  queueMicrotask(() => mock.storageChanged?.(Object.fromEntries(keys.map((key) => [key, {}])), "local"));
+
 const api = {
   storage: {
     local: {
@@ -207,9 +214,22 @@ const api = {
         mock.setCalls.push({ ...obj });
         if (mock.setImpl) return Promise.resolve(mock.setImpl(obj));
         Object.assign(mock.store, obj);
+        storeChanged(Object.keys(obj));
         return Promise.resolve();
       },
+      async remove(key) {
+        if (mock.removeKeyImpl) return mock.removeKeyImpl(key);
+        delete mock.store[key];
+        storeChanged([key]);
+      },
+      async clear() {
+        if (mock.clearImpl) return mock.clearImpl();
+        const keys = Object.keys(mock.store);
+        mock.store = {};
+        storeChanged(keys);
+      },
     },
+    onChanged: { addListener: (fn) => { mock.storageChanged = fn; } },
   },
   cookies: {
     onChanged: { addListener: (fn) => mock.listeners.changed.push(fn) },
