@@ -33,8 +33,9 @@ well if you want request blocking:
 
 - **Banner layer** answers the site's consent popup for you (reject) or hides
   the privacy notice.
-- **Reader** lists the headings of the open page, only when you press **Read this
-  page**. It changes nothing and takes no decision.
+- **Reader** reads the visible text of the open page only when you press
+  **Explain this page**. The popup explains an English privacy or cookie
+  policy from that text. It changes nothing and takes no decision.
 - **Cookie layer** deletes a refused cookie only when it is recognised (exact
   or vendor) or when the user confirmed the warning for a name guess or unknown
   cookie. Necessary cookies always stay.
@@ -331,8 +332,11 @@ popup using two paths that share one safety check:
    sheet adds words to it, or when its text is transparent or has no size. Text in footer, aside, contentinfo or
    complementary boilerplate is excluded unless it is the panel itself. A
    generic panel's name (`aria-label` and `aria-labelledby`), description
-   (`aria-describedby`), first heading, each sentence before “we use cookies”
-   and every question must be about cookies, privacy or consent. A colon,
+   (`aria-describedby`), every heading (or a cookie category such as “Analytics”), each sentence
+   before “we use cookies”
+   and every question must be about cookies, privacy or consent. A sentence that
+   asks to accept, reject or approve something else, such as invitations, also
+   stops the click. A colon,
    semicolon, dash, bar or new line also ends a sentence. Slotted text counts where it is shown.
 3. **Safety checks** — both paths collect and deduplicate candidates across
    open roots and click only when exactly one is eligible. Controls must be
@@ -352,7 +356,8 @@ popup using two paths that share one safety check:
    that rejects, accepts or closes. In the normal page flow, a heading such as
    “Cookie Policy” or “Privacy notice” keeps it. An
    empty backdrop hides too. Curated containers are exempt from these three
-   checks. It never changes page scroll, so a site that locked scrolling for its
+   checks. Any container with such a heading and no answer button stays, also a
+   curated or floating one. “Close account” is not an answer button. It never changes page scroll, so a site that locked scrolling for its
    banner may stay locked after hiding.
 
 It uses a `MutationObserver` + short poll only while `document.visibilityState`
@@ -378,7 +383,9 @@ shadow roots, assigned slots and closed `<details>`. The whole body is read, not
 beside it. Headers, footers and sidebars are therefore read too. CSS can show
 parts in another order than the document has them.
 
-The walk skips scripts, navigation, frames, pictures, dialogs and fixed layers.
+The walk skips scripts, navigation, frames, dialogs and fixed layers. Words in
+a picture (`alt`, or text in an SVG) and words that the style sheet adds leave
+`[…]` too. An item of a list inside a list carries its `level` (2 or more).
 Button text is read, because policy pages often use a button to open a section.
 A visible form field, switch or editable part is not read: it leaves `[…]` in
 the text and sets `gaps`, so that “We [switch] sell data” never becomes “We sell
@@ -392,6 +399,32 @@ characters, more than 500,000 characters, more than 200,000 nodes or more than
 The answer contains the page address, title (cut with “…” after 300
 characters), language, `hiddenText`, `gaps` and the text blocks. It is
 held only in the popup: it is not saved, logged or sent anywhere.
+
+### `src/policy-rules.ts` — explain a policy in simple words
+This popup-only module is pure: text blocks and the site's host go in, and an
+explanation comes out. It first checks the words for English, not the page's
+`lang` attribute, and stops if 20% or more of the long sentences look foreign.
+It then requires at least two privacy, personal-data or cookie-policy signs.
+
+Fixed rules cannot know what a company does, so our words never say it. The
+rules sort sentences into 23 topics by common words. Each topic has one line in
+plain words that is true for every site. Six topics (collecting, sharing and
+selling data, ads, training AI, using cookies) also say how each sentence
+sounds: yes, maybe, no with a limit, no, or unclear. Only a clear sentence with
+the site as its subject gets a sound. Doubt, a quotation, a question, a gap, a
+limiting heading, a table cell or more than 700 characters makes it unclear.
+
+A list item keeps the lines above it, up to five levels. Words such as
+“However” or “Except” keep a sentence with the one before it, also across
+blocks. A question stays with its answer. Every excerpt is an exact piece of the
+page; separate pieces are shown apart.
+
+The topic says “no” only if every sentence with its words is a plain no.
+“Partly” means a plain no beside sentences that we cannot tell. A yes beside a
+no means “look closer”. At most three sentences are shown, or one of each sound
+first, and the rest are counted. Topics whose words were not found are named;
+the page may use other words. The rules never say that a site is safe or
+recommend a choice.
 
 ### `src/ai.ts` — disabled AI assist stub
 For cookies that land in `unknown`, this is a **stub**: `callModel()` returns
@@ -449,15 +482,17 @@ What you see when you click the toolbar icon.
    `createElement`, `textContent`, `appendChild` and `replaceChildren`; popup
    text never uses `innerHTML`.
 
-The popup adds a disabled **Read this page** button until it has a normal
+The popup adds a disabled **Explain this page** button until it has a normal
 HTTP(S) page. A click sends one `read-page` message to frame 0 and rechecks the
 active tab, address and private-window flag before and after the answer. If
 anything changes, no text is shown. `tabs.onUpdated` takes a shown or expected
 result away when that tab reloads or gets another address; it needs no extra
 permission. A page that replaces its text without a new address is not noticed.
-The result displays the title, the number of text pieces, what was left out and
-up to 40 headings, with a count for any omitted headings. It explains “[…]” when
-the text has gaps.
+The result passes the text and host to `explainPolicy()`. It shows the title,
+what was left out, “In short”, up to four parts with a closed `<details>` block
+per topic, and the topics that were not found. A message says when the text is
+not English or does not look like a privacy or cookie policy. The popup also
+says that “sounds like” is a guess and that this is not legal advice.
 Empty, hidden-only and too-long pages receive their own text. All page text is
 inserted with `textContent`; the result is cleared when the popup can no longer
 show the page.

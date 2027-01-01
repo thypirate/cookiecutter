@@ -34,7 +34,7 @@ Manifest V3. There are three separate contexts:
 | Context | Files | Module type |
 |---|---|---|
 | Service worker | `src/background.ts` | ES module |
-| Popup | `src/popup.html`, `src/popup.ts`, `src/popup.css` | ES module |
+| Popup | `src/popup.html`, `src/popup.ts`, `src/popup.css`, `src/policy-rules.ts` | ES module |
 | Shared by worker and popup | `src/page.ts` | ES module |
 | Every page and frame | `src/banner-db.js`, then `src/content.ts` | Classic scripts. `import` does not work here. |
 | Every page, top frame | `src/reader.ts` | Classic script |
@@ -46,7 +46,7 @@ Manifest V3. There are three separate contexts:
 
 **Banners:** `src/content.ts` looks for one clear reject button inside a cookie banner: a button from `VENDOR_RULES` in that vendor's own banner, or an ordinary control whose whole label is in `STRICT_REJECT_LABELS`. It counts 8 visible seconds. After that it hides known banners, using `globalThis.__CG_EASYLIST_HIDE` from `src/banner-db.js`. Hiding a banner does not reject anything.
 
-**Reading:** the popup sends one exact `read-page` message after the user presses **Read this page**. The top-frame reader answers only our popup for the same normal HTTP(S) page. It reads the whole body, not only `main`, and returns visible headings, paragraphs, list items and cells. Menus, dialogs, fixed layers, frames and pictures are left out; a visible form field leaves `[…]` and sets `gaps`. It refuses empty or over-limit pages without cutting them. The popup takes the result away when the tab reloads or gets a new address. The text stays in the popup; it is never saved, logged or sent elsewhere.
+**Reading:** the popup sends one exact `read-page` message after the user presses **Explain this page**. The top-frame reader answers only our popup for the same normal HTTP(S) page. It reads the whole body, not only `main`, and returns visible headings, paragraphs, list items and cells. Menus, dialogs, fixed layers, frames and pictures are left out; a visible form field, words in a picture and words from the style sheet leave `[…]` and set `gaps`. It refuses empty or over-limit pages without cutting them. `policy-rules.ts` sorts sentences by topic and says how they sound; the popup shows the sentences. The popup takes the result away when the tab reloads or gets a new address. The text stays in the popup; it is never saved, logged or sent elsewhere.
 
 **Storage** (`storage.local`): `policy` (per category), `siteChoices[storeId][key][category]` (per site key, wins over `policy`), `policyAcks` (global warning acknowledgements per category), `siteChoiceAcks[storeId][key][category]` (site warning acknowledgements), `autoReject`. Keys come from `siteKeys(host)`; `covers(host, cookie)` decides whether a cookie belongs to a host. Old `sites` and `siteAcks` are never read.
 
@@ -62,6 +62,7 @@ Manifest V3. There are three separate contexts:
 - Reject labels have two lists. A paired vendor button may use `VENDOR_REJECT_LABELS`, which includes "Continue without accepting" and "Disagree". For an ordinary control `ACCEPT_VETO` runs first and blocks both.
 - `PROTECTED_RULES`, `VENDOR_RULES` and `LOOSE_RULES` in `src/cookie-db.ts` are ordered. A broad regex placed early takes over names that belong to later ones.
 - Use `document.URL` for the reader's address, not the `location` object: the scanner forbids location access.
+- Never let `src/policy-rules.ts` say what a company does, only how a sentence sounds. In doubt the sound is `unclear`. Do not use `.replace` or `.search` in `src/policy-rules.ts`.
 - Cookie names come from websites. Put them in the page with `textContent`, never `innerHTML`.
 - `test/helpers.mjs` must load before any `src` module. It installs the fake `chrome` object.
 - The tests use a fake DOM and a fake cookie jar. They passed while the real extension clicked wrong buttons, so also check banner and cookie changes in a real browser.

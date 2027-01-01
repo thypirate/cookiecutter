@@ -1,6 +1,7 @@
 import browser from "./browser.js";
 import { CATEGORIES, classify } from "./cookie-db.js";
 import { describeCookie } from "./ai.js";
+import { explainPolicy, type PolicyPart, type PolicyTopic, type Verdict } from "./policy-rules.js";
 import {
   isOwnPartition,
   isPartitioned,
@@ -637,11 +638,19 @@ const READ_REASONS = {
   hidden: HIDDEN_TEXT,
   "too-long": "This page is too long for us to read.",
 };
-const GAPS_TEXT = "“[…]” marks a form field that we did not read. Look at the page for the full sentence.";
-const MAX_HEADINGS = 40;
+const GAPS_TEXT = "“[…]” marks something that we did not read, such as a form field or a picture. Look at the page for the full sentence.";
+const ABOUT_TEXT =
+  "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. Open a topic to read the sentences. Nothing was saved or sent.";
+const NOT_FOUND_TEXT =
+  "We looked for common words about these and found none. The page may use other words, or say it in a menu, pop-up or picture.";
+const LEGAL_TEXT = "The rules can miss or misread things. This is not legal advice.";
+const EXPLAIN_REASONS = {
+  language: "We can only explain policies in English for now.",
+  "not-a-policy": "This does not look like a privacy or cookie policy.",
+};
 
 // The open tab, if it still shows the page that this popup is about.
-async function openTab(): Promise<{ tabId: number; url: string } | null> {
+async function openTab(): Promise<{ tabId: number; url: string; host: string } | null> {
   let tab: Unchecked<chrome.tabs.Tab> | undefined;
   try {
     [tab] = await browser.tabs.query({ active: true, currentWindow: true });
@@ -658,34 +667,77 @@ async function openTab(): Promise<{ tabId: number; url: string } | null> {
   ) {
     return null;
   }
-  return { tabId: page.tabId, url: shownUrl };
+  return { tabId: page.tabId, url: shownUrl, host: page.host };
 }
 
-function showReading(reading: PageReading & { ok: true }): void {
-  const count = reading.blocks.length;
-  const parts: HTMLElement[] = [
-    makeElement("p", "reading-title", reading.title || "This page has no title."),
-    makeElement(
-      "p",
-      "",
-      `We read ${count} ${count === 1 ? "piece" : "pieces"} of text, without menus, pop-ups, pictures and form fields. Nothing was saved or sent.`
-    ),
-  ];
-  if (reading.gaps) parts.push(makeElement("p", "", GAPS_TEXT));
-  if (reading.hiddenText) parts.push(makeElement("p", "", HIDDEN_TEXT));
-  const headings = reading.blocks.filter((block) => block.kind === "heading");
-  parts.push(
-    makeElement("p", "", headings.length ? "Headings in this text:" : "We found no headings in this text.")
-  );
-  if (headings.length) {
-    const list = makeElement("ul");
-    for (const heading of headings.slice(0, MAX_HEADINGS)) {
-      list.appendChild(makeElement("li", "", heading.text));
+const SOUNDS: Record<Verdict, string> = {
+  yes: "sounds like yes",
+  maybe: "sounds like maybe",
+  limited: "sounds like no, but with a limit",
+  no: "sounds like no",
+  partly: "partly sounds like no, look closer",
+  unclear: "look closer",
+};
+
+function showTopic(topic: PolicyTopic): HTMLElement {
+  const details = makeElement("details");
+  const count = topic.sentences.length + topic.more;
+  const note = topic.verdict ? SOUNDS[topic.verdict] : `${count} ${count === 1 ? "sentence" : "sentences"}`;
+  details.appendChild(makeElement("summary", "", `${topic.title}: ${note}`));
+  details.appendChild(makeElement("p", "", topic.about));
+  for (const { sound, excerpts } of topic.sentences) {
+    if (sound) {
+      const text = sound === "unclear" ? "We cannot tell what this one means:" : `This one ${SOUNDS[sound]}:`;
+      details.appendChild(makeElement("p", "", text));
     }
-    parts.push(list);
-    const more = headings.length - MAX_HEADINGS;
-    if (more > 0) parts.push(makeElement("p", "", `And ${more} more.`));
+    // Two excerpts can have other text between them on the page.
+    const quote = makeElement("blockquote");
+    quote.replaceChildren(
+      ...excerpts.map((excerpt, index) => makeElement("p", "", index ? `… ${excerpt}` : excerpt))
+    );
+    details.appendChild(quote);
   }
+  if (topic.more) details.appendChild(makeElement("p", "", `And ${topic.more} more on the page.`));
+  return details;
+}
+
+function showShort(parts: PolicyPart[]): HTMLElement {
+  const list = makeElement("ul");
+  const topics = parts.flatMap((part) => part.topics);
+  for (const sound of ["yes", "maybe", "no", "partly", "unclear"] as const) {
+    const titles = topics.filter(({ verdict }) => verdict === sound).map(({ title }) => title.toLowerCase());
+    const head = SOUNDS[sound];
+    if (titles.length) {
+      const text = `${head.slice(0, 1).toUpperCase()}${head.slice(1)}: ${titles.join(", ")}.`;
+      list.appendChild(makeElement("li", "", text.split("training ai").join("training AI")));
+    }
+  }
+  return list;
+}
+
+function showReading(reading: PageReading & { ok: true }, host: string): void {
+  const parts: HTMLElement[] = [makeElement("p", "reading-title", reading.title || "This page has no title.")];
+  const explained = explainPolicy(reading.blocks, host);
+  if (!explained.ok) {
+    parts.push(makeElement("p", "", EXPLAIN_REASONS[explained.reason]));
+    $reading.replaceChildren(...parts);
+    return;
+  }
+  parts.push(makeElement("p", "", ABOUT_TEXT));
+  if (reading.hiddenText) parts.push(makeElement("p", "", HIDDEN_TEXT));
+  if (reading.gaps) parts.push(makeElement("p", "", GAPS_TEXT));
+  const short = showShort(explained.parts);
+  if (short.children.length) parts.push(makeElement("h2", "", "In short"), short);
+  for (const { title, topics } of explained.parts) {
+    if (topics.length) parts.push(makeElement("h2", "", title), ...topics.map(showTopic));
+  }
+  if (explained.notFound.length) {
+    parts.push(
+      makeElement("h2", "", "Not found"),
+      makeElement("p", "", `${explained.notFound.join(", ")}. ${NOT_FOUND_TEXT}`)
+    );
+  }
+  parts.push(makeElement("p", "", LEGAL_TEXT));
   $reading.replaceChildren(...parts);
 }
 
@@ -723,7 +775,7 @@ async function readPage(): Promise<void> {
   if (!reply) sayReading(READ_ERROR_TEXT);
   else if (!reply.ok) sayReading(READ_REASONS[reply.reason] ?? READ_ERROR_TEXT);
   else if (reply.url !== target.url) sayReading(PAGE_CHANGED_SAVE_TEXT);
-  else showReading(reply);
+  else showReading(reply, target.host);
 }
 
 onSingleClick($readPage, readPage);

@@ -3170,8 +3170,9 @@ const READING = {
   hiddenText: false,
   gaps: false,
   blocks: [
-    { kind: "heading", text: "What we <i>collect</i>" },
-    { kind: "paragraph", text: "We collect your email address." },
+    { kind: "heading", text: "Privacy policy" },
+    { kind: "paragraph", text: "We share your personal data with <i>partners</i> and with the police." },
+    { kind: "paragraph", text: "We do not sell your personal data, and you can read more about this below." },
   ],
 };
 
@@ -3184,6 +3185,9 @@ async function loadReader(reply, options = {}) {
   };
   return { elements, sent };
 }
+const ABOUT = "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. Open a topic to read the sentences. Nothing was saved or sent.";
+const LEGAL = "The rules can miss or misread things. This is not legal advice.";
+const NOT_FOUND = "We looked for common words about these and found none. The page may use other words, or say it in a menu, pop-up or picture.";
 const readingText = (elements) => walk(elements.reading).map((node) => node.textContent).filter(Boolean);
 
 test("step 8a nothing is read before the click, then one exact message is sent", async () => {
@@ -3196,10 +3200,24 @@ test("step 8a nothing is read before the click, then one exact message is sent",
   assert.equal(mock.setCalls.length, writes, "nothing saved");
   assert.deepEqual(readingText(elements), [
     "Privacy <b>policy</b>",
-    "We read 2 pieces of text, without menus, pop-ups, pictures and form fields. Nothing was saved or sent.",
-    "Headings in this text:",
-    "What we <i>collect</i>",
+    ABOUT,
+    "In short",
+    "Sounds like yes: sharing data.",
+    "Look closer: selling data.",
+    "Data about you",
+    "Sharing data: sounds like yes",
+    "Other companies or people get data about you.",
+    "This one sounds like yes:",
+    "We share your personal data with <i>partners</i> and with the police.",
+    "Selling data: look closer",
+    "Someone pays to get data about you.",
+    "This one sounds like no, but with a limit:",
+    "We do not sell your personal data, and you can read more about this below.",
+    "Not found",
+    "Collecting data, Ads, Training AI, Where you are, Health, Face, voice or fingerprints, Children, Other countries, How long they keep it, Using cookies, Cookies for ads, Cookies that measure, Cookies from other companies, Seeing your data, Deleting your data, Correcting your data, Saying no, Consent, Complaining, Agreeing without a click, Changes to this text. " + NOT_FOUND,
+    LEGAL,
   ]);
+  assert.equal(byTag(elements.reading, "blockquote").length, 2);
   await click(elements["read-page"], 2);
   assert.equal(sent.length, 1, "a double click reads once");
 });
@@ -3274,13 +3292,16 @@ test("step 8a the button is off without a normal page and while another action r
   assert.equal(elements["auto-reject"].disabled, false);
 });
 
-test("step 8a a long list of headings is cut and says how many are left", async () => {
-  const blocks = Array.from({ length: 43 }, (_, i) => ({ kind: "heading", text: `Part ${i + 1}` }));
-  const { elements } = await loadReader({ ...READING, title: "", blocks });
-  await click(elements["read-page"]);
-  assert.equal(byTag(elements.reading, "li").length, 40);
-  assert.equal(readingText(elements)[0], "This page has no title.");
-  assert.equal(readingText(elements).at(-1), "And 3 more.");
+test("step 8b a page that we cannot explain says why and shows no parts", async () => {
+  const long = (text) => [{ kind: "paragraph", text }, { kind: "paragraph", text }];
+  for (const [blocks, text] of [
+    [long("Recolhemos os seus dados pessoais quando utiliza o nosso site e podemos partilhar com parceiros."), "We can only explain policies in English for now."],
+    [long("We sell shoes and bags to you, and our shop in the city is open on all days of the week."), "This does not look like a privacy or cookie policy."],
+  ]) {
+    const { elements } = await loadReader({ ...READING, title: "", hiddenText: true, gaps: true, blocks });
+    await click(elements["read-page"]);
+    assert.deepEqual(readingText(elements), ["This page has no title.", text]);
+  }
 });
 
 test("step 8a a result goes away when the popup can no longer show this page", async () => {
@@ -3303,7 +3324,7 @@ test("step 8a a reload or a new address takes the result away", async () => {
     mock.tabUpdated(2, info);
     mock.tabUpdated(1, { title: "New title" });
     mock.tabUpdated(1, { status: "complete" });
-    assert.equal(readingText(elements).length, 4, "the result stays");
+    assert.ok(readingText(elements).includes(LEGAL), "the result stays");
     mock.tabUpdated(1, info);
     assert.deepEqual(readingText(elements), gone);
 
@@ -3322,12 +3343,40 @@ test("step 8a a reload or a new address takes the result away", async () => {
   }
 });
 
-test("step 8a gaps and missing headings are said", async () => {
-  const { elements } = await loadReader({ ...READING, gaps: true, blocks: [{ kind: "paragraph", text: "We […] sell" }] });
+test("step 8b left-out text and a missing summary are said", async () => {
+  const blocks = [
+    { kind: "heading", text: "Privacy policy" },
+    { kind: "paragraph", text: "We […] sell your personal data to the partners that you can find in this list." },
+  ];
+  const { elements } = await loadReader({ ...READING, gaps: true, blocks });
   await click(elements["read-page"]);
-  assert.deepEqual(readingText(elements).slice(1), [
-    "We read 1 piece of text, without menus, pop-ups, pictures and form fields. Nothing was saved or sent.",
-    "“[…]” marks a form field that we did not read. Look at the page for the full sentence.",
-    "We found no headings in this text.",
+  const text = readingText(elements);
+  assert.deepEqual(text.slice(1, 5), [
+    ABOUT,
+    "“[…]” marks something that we did not read, such as a form field or a picture. Look at the page for the full sentence.",
+    "In short",
+    "Look closer: sharing data, selling data.",
   ]);
+  assert.ok(text.includes("We cannot tell what this one means:"));
+});
+
+test("step 8b parts of a quote are marked, more sentences are counted, other topics get no sound", async () => {
+  const P = (text) => ({ kind: "paragraph", text });
+  const blocks = [
+    ...READING.blocks,
+    P("We do not:"), { kind: "item", text: "train AI with your data." },
+    P("We ask for your consent first."),
+    ...["one", "two", "three", "four", "five"].map((name) => P(`Children can visit room ${name}.`)),
+  ];
+  const { elements } = await loadReader({ ...READING, blocks });
+  await click(elements["read-page"]);
+  const text = readingText(elements);
+  const at = text.indexOf("We do not:");
+  assert.deepEqual(text.slice(at, at + 2), ["We do not:", "… train AI with your data."]);
+  assert.ok(text.includes("Consent: 1 sentence"));
+  const children = text.indexOf("Children: 5 sentences");
+  assert.deepEqual(text.slice(children + 1, children + 6), [
+    "Children often get extra protection.", "Children can visit room one.", "Children can visit room two.", "Children can visit room three.", "And 2 more on the page.",
+  ]);
+  assert.ok(!text.some((one) => /^(?:Sounds|Look|Partly).*(?:children|consent)/.test(one)), "no sound in the short part");
 });

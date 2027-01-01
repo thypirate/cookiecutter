@@ -25,7 +25,17 @@ function h(tag, options = {}, ...children) {
       position: "static",
       ...style,
     },
+    before: {},
+    after: {},
     getAttribute: (name) => (name in attrs ? attrs[name] : null),
+    querySelector(name) {
+      for (const child of this.childNodes) {
+        if (child.nodeType !== 1) continue;
+        const found = child.localName === name ? child : child.querySelector(name);
+        if (found) return found;
+      }
+      return null;
+    },
     assignedNodes: () => [],
     contains(other) {
       return other === this || this.childNodes.some((child) => child.nodeType === 1 && child.contains(other));
@@ -50,7 +60,7 @@ function load(body, { url = URL_, incognito = false, top = true, title = " Priva
   };
   const context = {
     document,
-    getComputedStyle: (el) => el.computed,
+    getComputedStyle: (el, part) => (part ? { content: "none", display: "inline", ...el[part.slice(2)] } : el.computed),
     chrome: {
       runtime: {
         id: "abc",
@@ -89,7 +99,7 @@ test("step 8a blocks keep their kind and order, and no text appears twice", () =
       { kind: "paragraph", text: "A paragraph, one line." },
       { kind: "paragraph", text: "after it" },
       { kind: "item", text: "First link" },
-      { kind: "item", text: "Nested" },
+      { kind: "item", text: "Nested", level: 2 },
       { kind: "item", text: "Second" },
       { kind: "cell", text: "Name" },
       { kind: "cell", text: "_ga" },
@@ -102,7 +112,7 @@ test("step 8a blocks keep their kind and order, and no text appears twice", () =
 test("step 8a scripts, frames, menus, dialogs and hidden text are left out", () => {
   const bait = (tag, options) => h(tag, options, "BAIT");
   const out = [
-    ...["script", "style", "noscript", "template", "nav", "iframe", "svg", "dialog"].map((tag) => bait(tag)),
+    ...["script", "style", "noscript", "template", "nav", "iframe", "dialog"].map((tag) => bait(tag)),
     ...["navigation", "search", "dialog", "alertdialog", "menu"].map((role) => bait("div", { role })),
     bait("div", { "aria-modal": "true" }),
     bait("div", { style: { position: "fixed" } }),
@@ -112,6 +122,34 @@ test("step 8a scripts, frames, menus, dialogs and hidden text are left out", () 
     bait("div", { style: { contentVisibility: "hidden" } }),
   ];
   for (const el of out) assert.deepEqual(texts(el), [], el.localName + " " + el.getAttribute("role"));
+});
+
+test("step 8b words in a picture or from the style sheet leave a visible gap", () => {
+  const styled = (part, more) => {
+    const el = h("b", {}, "x");
+    el[part] = { content: '"do not"', ...more };
+    return el;
+  };
+  const read = (...inside) => {
+    const { blocks, gaps } = load(h("body", {}, h("p", {}, "We ", ...inside, " sell data"), h("p", {}, FILL)))();
+    return [blocks[0].text, gaps];
+  };
+  assert.deepEqual(read(styled("before")), ["We […] x sell data", true]);
+  assert.deepEqual(read(styled("after")), ["We x […] sell data", true]);
+  assert.deepEqual(read(h("svg", {}, h("g", {}, h("text", {}, "do not")))), ["We […] sell data", true]);
+  assert.deepEqual(read(h("img", { alt: "do not" })), ["We […] sell data", true]);
+  const plain = ["We sell data", false];
+  assert.deepEqual(read(h("svg", {}, h("title", {}, "Logo"))), plain, "a drawing without words");
+  assert.deepEqual(read(h("img", { alt: "" })), plain, "a picture without words");
+  assert.deepEqual(read(h("img", { alt: "do not", style: { display: "none" } })), plain, "a hidden picture");
+  assert.deepEqual(read(styled("before", { content: '"• "' })), ["We x sell data", false], "only a sign");
+  assert.deepEqual(read(styled("before", { display: "none" })), ["We x sell data", false], "words not shown");
+  const list = (...children) => h("ul", {}, ...children);
+  const item = (...children) => h("li", {}, ...children);
+  assert.deepEqual(
+    texts(list(item("One", list(item("Two", h("ol", {}, item("Three"))), item("Two again"))), item("One again"))).map(({ text, level }) => [text, level]),
+    [["One", undefined], ["Two", 2], ["Three", 3], ["Two again", 2], ["One again", undefined]]
+  );
 });
 
 test("step 8a a field inside a sentence leaves a visible gap", () => {

@@ -123,6 +123,8 @@ type SweepAnswer = {
 type TextBlock = {
   kind: "heading" | "paragraph" | "item" | "cell";
   text: string;
+  // Only for an item of a list inside another list: 2 or more.
+  level?: number;
 };
 
 type PageReading =

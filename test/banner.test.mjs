@@ -3017,6 +3017,9 @@ test("step 8a review a Reject button with an unclear label is not clicked", () =
     "label without size": (reject, span) => { span.computedStyle.fontSize = "0px"; },
     "other name inside": (reject, span) => span.setAttribute("aria-label", "Accept all"),
     "slot inside": (reject) => reject.appendChild(h("slot", {})),
+    "label cut away": (reject, span) => { span.computedStyle.clipPath = "inset(50%)"; },
+    "label of one pixel": (reject, span) => { span.rect = { width: 1, height: 1, top: 0, left: 0, right: 1, bottom: 1 }; },
+    "label scaled to nothing": (reject, span) => { span.rect = { width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 }; },
   };
   const build = (change) => {
     const span = h("span", {}, "Reject all");
@@ -3045,6 +3048,25 @@ test("step 8a review a dialog with another question or description is not reject
   };
   assert.equal(run([h("p", {}, use), h("p", {}, "Three invitations. Accept or reject all invitations?")]), 0, "question after");
   assert.equal(run([h("p", {}, "Team invitations — we use cookies.")]), 0, "other topic before a dash");
+  assert.equal(run([h("p", {}, use), h("p", {}, "Three pending invitations. Accept or reject all invitations.")]), 0, "instruction after");
+  assert.equal(run([h("p", {}, use), h("p", {}, "Please approve or decline the new members.")]), 0, "other answer");
+  assert.equal(run([h("h3", {}, "Cookies"), h("p", {}, use), h("h3", {}, "Pending invoices")]), 0, "second heading");
+  assert.equal(run([h("h3", {}, "Cookies"), h("p", {}, use), h("h3", {}, "Cookie choices")]), 1, "two cookie headings");
+  for (const name of ["Analytics", "Strictly necessary", "Marketing & advertising", "Statistics"]) {
+    assert.equal(run([h("h3", {}, "Cookies"), h("p", {}, use), h("h3", {}, name)]), 1, name);
+  }
+  for (const name of ["Analytics team", "Required payments", "Marketing invitations"]) {
+    assert.equal(run([h("h3", {}, "Cookies"), h("p", {}, use), h("h3", {}, name)]), 0, name);
+  }
+  assert.equal(run([h("p", {}, use + " You can accept all, reject all or manage your choices.")]), 1, "cookie instruction");
+  assert.equal(run([h("p", {}, use + " Select which cookies you allow. Accept or reject non-essential cookies.")]), 1, "cookie kinds");
+  for (const text of [
+    "By clicking accept you agree to our use of cookies.", "Select individual preferences.", "You can reject unnecessary cookies.",
+    "Please allow us to use these technologies.", "Accept the use of cookies or reject them.", "Choose your settings below.", "Allow personalised ads and analytical cookies.",
+  ]) assert.equal(run([h("p", {}, use), h("p", {}, text)]), 1, text);
+  for (const text of ["Accept or decline this meeting request.", "Approve 3 new payments or reject the transfer.", "Reject friend requests."]) {
+    assert.equal(run([h("p", {}, use), h("p", {}, text)]), 0, text);
+  }
   const about = (text) => h("p", { id: "about" }, text);
   assert.equal(run([h("p", {}, use)], { "aria-describedby": "about" }, [about("Reject all team invitations?")]), 0, "description");
   assert.equal(run([h("p", {}, use)], { "aria-describedby": "about" }, [about("Cookie choices")]), 1, "cookie description");
@@ -3058,15 +3080,20 @@ test("step 8a review policy text with a button stays, a banner with an answer hi
     "policy with a settings button": policy(h("h2", {}, "Privacy notice"), h("p", {}, "We keep cookies."), h("button", {}, "Cookie settings")),
     "text with a download button": policy(h("p", {}, "We keep cookies for 30 days."), h("button", {}, "Download PDF")),
     "text with a hidden button": policy(h("p", {}, "We keep cookies for 30 days."), h("button", { hidden: true }, "OK")),
+    "floating policy without an answer": h("div", { className: "privacy-banner", style: { position: "fixed" } }, h("h2", {}, "Cookie policy"), "We use cookies."),
+    "policy with a close account button": policy(h("h2", {}, "Privacy policy"), h("p", {}, "We keep cookies."), h("button", {}, "Close account")),
+    "policy with a manage account button": policy(h("h2", {}, "Privacy policy"), h("p", {}, "We keep cookies."), h("button", {}, "Manage account")),
     "takes effect": h("div", { className: "privacy-banner", style: { position: "sticky" } }, "Our privacy policy takes effect tomorrow. Cookies are shared."),
   };
   for (const [label, match] of Object.entries(stay)) assert.equal(hiddenAfterWait([match], match), false, label);
   const curated = h("div", { className: "cmplz-cookiebanner" }, "We are updating our privacy policy tomorrow.");
+  const named = h("div", { className: "cmplz-cookiebanner" }, h("h2", {}, "Privacy policy"), h("p", {}, "From Monday we will share purchase histories with advertisers."));
+  assert.equal(hiddenAfterWait([named], named), false, "policy text in a curated container");
   assert.equal(hiddenAfterWait([curated], curated), false, "update in a curated container");
   const hide = {
     close: policy(h("p", {}, "Usamos cookies."), h("button", { attrs: { "aria-label": "Close" } })),
     accept: policy(h("p", {}, "Usamos cookies."), h("button", {}, "Aceitar")),
-    "floating policy title": h("div", { className: "privacy-banner", style: { position: "fixed" } }, h("h2", {}, "Cookie policy"), "We use cookies."),
+    "floating policy title": h("div", { className: "privacy-banner", style: { position: "fixed" } }, h("h2", {}, "Cookie policy"), "We use cookies.", h("button", {}, "OK")),
   };
   for (const [label, match] of Object.entries(hide)) assert.equal(hiddenAfterWait([match], match), true, label);
 });

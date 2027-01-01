@@ -12,9 +12,10 @@ It is for people who care about privacy and are tired of cookie banners and popu
 - Rejects cookie banners when it finds a clear reject choice. Otherwise it hides
   the banners it knows after 8 seconds. You can switch this off.
 - Warns you before deleting a cookie it only guesses about or does not know.
-- Reads the text of the open page when you press "Read this page", and lists
-  its headings. Menus, pop-ups, pictures and form fields are left out. The text
-  stays in the popup.
+- Sorts an English privacy or cookie policy by topic when you press "Explain
+  this page". It shows the sentences, says how they sound ("sounds like yes",
+  "look closer") and explains each topic in plain words. Menus, pop-ups,
+  pictures and form fields are left out. Everything stays in the popup.
 
 ## What it does not do
 
@@ -25,6 +26,8 @@ It is for people who care about privacy and are tired of cookie banners and popu
 - It does not read or send cookie values.
 - It does not block network requests.
 - Necessary cookies always stay.
+- It does not know what a company really does. "Sounds like" is a guess about a
+  sentence and can be wrong. It is not legal advice.
 
 ## Try it
 

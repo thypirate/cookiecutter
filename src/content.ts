@@ -489,7 +489,11 @@
     if (!(el.textContent || "").trim()) return false;
     const style = computedStyleOf(el);
     if (!style) return false;
+    const { width, height } = el.getBoundingClientRect();
     return (
+      width < 2 ||
+      height < 2 ||
+      !/^(?:none)?$/.test(style.clipPath || "") ||
       parseFloat(style.opacity) === 0 ||
       parseFloat(style.fontSize) === 0 ||
       /^(?:transparent|rgba\(.*,\s*0\))$/.test(style.color || "")
@@ -674,9 +678,24 @@
     return normalizeText(parts.join(" "));
   }
 
+  // "Accept or reject all invitations": the answer is about something else.
+  const ANSWERS =
+    /\b(?:accept|reject|decline|refuse|deny|approve|allow|confirm|join|select|choose)(?: (?:or|and) (?:accept|reject|decline|refuse|deny|approve|allow))?(?: (?:all|any|both|the|these|those|this|your|our|incoming|pending|new|team))* (\p{L}+)/gu;
+  const ANSWERED =
+    /^(?:cookies?|consent|privacy|optional|essential|non|necessary|only|all|or|and|to|if|below|button|buttons|settings|preferences|choices|options|them|it|us|analytics|advertising|ads|marketing|tracking|trackers|technologies|similar|individual|additional|unnecessary|personali[sz]ed|targeted|analytical|social|functional|performance|statistics|statistical|third|data|partners|purposes|categories|which|what|how|by|you|more|manage|use|using|storing|everything|some|at|in|later|anytime|accept|reject|decline|refuse|deny)$/;
+
+  // Names of cookie categories, as headings inside a banner.
+  const CATEGORY_HEADING =
+    /^(?:(?:strictly|always|and|or|&) ?|(?:necessary|essential|required|active|functional|functionality|preferences?|settings|analytics?|analytical|statistics?|statistical|performance|measurement|marketing|advertising|ads|targeting|tracking|personali[sz]ation|social media|unclassified|optional)\b ?)+$/;
+
+  function asksForSomethingElse(text: string): boolean {
+    for (const [, noun] of text.matchAll(ANSWERS)) if (!ANSWERED.test(noun ?? "")) return true;
+    return false;
+  }
+
   // An ordinary dialog may only mention cookies in passing. Its name, its first
-  // heading, each sentence before "we use cookies" and each question must be
-  // about cookies too.
+  // headings, each sentence before "we use cookies", each question and each
+  // answer it asks for must be about cookies too.
   function asksAboutCookies(panel: PageElement, blocks: CopyBlock[]): boolean {
     const name = normalizeText(attr(panel, "aria-label"));
     if (name && !COOKIE_TOPIC.test(name)) return false;
@@ -684,13 +703,17 @@
       const text = referencedText(panel, source);
       if (text === null || (text && !COOKIE_TOPIC.test(text))) return false;
     }
-    const heading = blocks.find((block) => isHeading(block.el));
-    if (heading && !COOKIE_TOPIC.test(normalizeText(heading.text))) return false;
+    for (const block of blocks) {
+      const heading = isHeading(block.el) ? normalizeText(block.text) : "";
+      if (!/\p{L}/u.test(heading) || CATEGORY_HEADING.test(heading)) continue;
+      if (!COOKIE_TOPIC.test(heading)) return false;
+    }
     let found = false;
     for (const block of blocks) {
       for (const sentence of block.text.match(/[^.!?\n:;|–—]+[.!?\n:;|–—]*/g) || []) {
         const text = normalizeText(sentence);
         if (!/\p{L}/u.test(text)) continue;
+        if (asksForSomethingElse(text)) return false;
         if (hasPhrase(text, "we use cookies")) found = true;
         else if ((!found || text.includes("?")) && !COOKIE_TOPIC.test(text)) return false;
       }
@@ -954,7 +977,7 @@
   const POLICY_HEADING =
     /\b(?:policy|policies|notice|statement|política|politique|informativa)\b|richtlinie|erklärung/i;
   const CLOSE_LABEL =
-    /^[x×✕✖]$|\b(?:close|dismiss|understand|understood|continue|settings|preferences|manage|customi[sz]e|fechar|cerrar|entendi|entendido|fermer|compris|schließen|verstanden|einstellungen|chiudi|capito)\b/i;
+    /^(?:[x×✕✖]|(?:close|dismiss|hide)(?: (?:this|the))?(?: cookie| privacy)?(?: (?:banner|notice|message|window|pop-?up|dialog))?|(?:ok,? |yes,? )?i understand|understood|got it|continue(?: to (?:the )?(?:site|website))?|(?:(?:manage|change|open|customi[sz]e|my|your|cookie|privacy|consent|tracking) )*(?:settings|preferences|choices|options|cookies)|manage|customi[sz]e|fechar|cerrar|entendi|entendido|fermer|j'ai compris|compris|schließen|verstanden|einstellungen|cookie-einstellungen|chiudi|(?:ho )?capito)[.!]?$/i;
 
   function shownText(node: DomNode | null | undefined): string {
     if (!node) return "";
@@ -979,6 +1002,10 @@
   function looksLikeLayer(el: PageElement): boolean {
     if (subtreeMatches(el, (node) => isFloating(node) || isAnswerButton(node))) return true;
     return isInLayer(el);
+  }
+
+  function hasAnswerButton(el: PageElement): boolean {
+    return subtreeMatches(el, isAnswerButton);
   }
 
   function isInLayer(el: PageElement): boolean {
@@ -1010,6 +1037,8 @@
   function looksLikePageText(el: PageElement): boolean {
     const text = shownText(el).replace(/\s+/g, " ").trim();
     if (POLICY_UPDATE.test(text)) return true;
+    // A policy text may use a banner's name. Without an answer button we leave it.
+    if (hasPolicyHeading(el) && !hasAnswerButton(el)) return true;
     if (matchesAny(el, HIDE_SELECTORS)) return false;
     if (text.length > LONG_TEXT) return true;
     if (!text) return false;

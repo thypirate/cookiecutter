@@ -44,6 +44,7 @@ const EXPECTED_PACKAGED = [
   "src/icons/icon32.png",
   "src/icons/icon48.png",
   "src/page.js",
+  "src/policy-rules.js",
   "src/popup.css",
   "src/popup.html",
   "src/popup.js",
@@ -1194,7 +1195,7 @@ test("step 4b2 no source file reads a value field", () => {
     (name) => name.endsWith(".ts") && !name.endsWith(".d.ts") && name !== "content.ts"
   );
   assert.deepEqual(files.sort(), [
-    "ai.ts", "background.ts", "browser.ts", "cookie-db.ts", "page.ts", "popup.ts", "reader.ts", "storage.ts",
+    "ai.ts", "background.ts", "browser.ts", "cookie-db.ts", "page.ts", "policy-rules.ts", "popup.ts", "reader.ts", "storage.ts",
   ]);
   for (const name of files) assert.deepEqual(findValueReads(readProject(`src/${name}`)), [], name);
 });
