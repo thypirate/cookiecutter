@@ -48,6 +48,8 @@ header h1 { margin: 0; font-size: 15px; }
   font-size: 12px;
   cursor: pointer;
 }
+#unblock { margin-top: 6px; }
+.reading small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; }
 #reading button, #saved button { margin-top: 4px; }
 #reading button + button, #saved button + button { margin-left: 6px; }
 #reading, #saved { max-height: 380px; overflow-y: auto; overflow-wrap: anywhere; }

@@ -49,6 +49,7 @@ const $status = document.getElementById("status") as HTMLElement;
 const $autoReject = document.getElementById("auto-reject") as HTMLInputElement;
 const $readPage = document.getElementById("read-page") as HTMLButtonElement;
 const $findPages = document.getElementById("find-pages") as HTMLButtonElement;
+const $unblock = document.getElementById("unblock") as HTMLButtonElement;
 const $reading = document.getElementById("reading") as HTMLElement;
 const $showSaved = document.getElementById("show-saved") as HTMLButtonElement;
 const $saved = document.getElementById("saved") as HTMLElement;
@@ -133,6 +134,7 @@ function lockControls(locked: boolean): void {
   $autoReject.indeterminate = !autoRejectKnown;
   $readPage.disabled = locked || !shownPage;
   $findPages.disabled = locked || !shownPage;
+  $unblock.disabled = locked || !shownPage;
   $showSaved.disabled = locked;
   for (const button of [...$reading.querySelectorAll("button"), ...$saved.querySelectorAll("button")]) {
     button.disabled = locked;
@@ -1049,7 +1051,7 @@ browser.tabs.onUpdated.addListener((tabId, info) => {
 
 // Asks the open page once and shows the answer, if it is still the same page.
 async function askPage<Reply>(
-  type: "read-page" | "find-privacy-pages",
+  type: "read-page" | "find-privacy-pages" | "unblock",
   show: (reply: Reply, target: { url: string; host: string }) => void | Promise<void>
 ): Promise<void> {
   const version = pageVersion;
@@ -1087,6 +1089,19 @@ function findPages(): Promise<void> {
   return askPage<PrivacyLinks>("find-privacy-pages", (reply, target) => {
     if (reply.url !== target.url) sayReading(PAGE_CHANGED_SAVE_TEXT);
     else showLinks(reply);
+  });
+}
+
+const UNBLOCKED_TEXT =
+  "We hid what covered the page. Reload the page to bring it back. If it asked about cookies, it has no answer from this button.";
+const SCROLL_TEXT = "The page can scroll again. Reload the page to undo this.";
+const NOT_BLOCKED_TEXT = "We found nothing that we can safely hide.";
+
+function unblockPage(): Promise<void> {
+  return askPage<Unblocked>("unblock", (reply, target) => {
+    if (reply.url !== target.url) sayReading(PAGE_CHANGED_SAVE_TEXT);
+    else if (reply.hidden) sayReading(UNBLOCKED_TEXT);
+    else sayReading(reply.scroll ? SCROLL_TEXT : NOT_BLOCKED_TEXT);
   });
 }
 
@@ -1129,6 +1144,7 @@ async function openAddress(address: string): Promise<void> {
 
 onSingleClick($readPage, readPage);
 onSingleClick($findPages, findPages);
+onSingleClick($unblock, unblockPage);
 onSingleClick($showSaved, showSaved);
 
 async function start(): Promise<void> {

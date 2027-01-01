@@ -52,6 +52,7 @@ const EXPECTED_PACKAGED = [
   "src/popup.js",
   "src/reader.js",
   "src/storage.js",
+  "src/unblock.js",
 ];
 
 function parseCsp(value) {
@@ -286,7 +287,7 @@ function scanPopupJs(source) {
 }
 
 function scanShipped(rel, source) {
-  if (rel === "src/content.js" || rel === "src/reader.js") return scanContentJs(source);
+  if (["src/content.js", "src/reader.js", "src/unblock.js"].includes(rel)) return scanContentJs(source);
   if (rel === "src/popup.js") return scanPopupJs(source);
   if (rel.endsWith(".js")) return scanJs(source);
   if (rel.endsWith(".html")) return scanHtml(source);
@@ -446,25 +447,30 @@ test("manifest content script order is banner-db.js then content.js", () => {
   ]);
 });
 
-test("step 8a the reader runs in the top frame only and is a plain script", () => {
+test("step 8a the reader and Unblock run in the top frame only and are plain scripts", () => {
   assert.equal(manifest.content_scripts.length, 2);
   assert.deepEqual(manifest.content_scripts[1], {
     matches: ["<all_urls>"],
-    js: ["src/reader.js"],
+    js: ["src/reader.js", "src/unblock.js"],
     run_at: "document_idle",
   });
-  assert.doesNotMatch(read("src/reader.js"), /^\s*(?:import|export)\b/m);
   const readsCookie = /\bstorage\b|\.\s*cookie|\[\s*["'`]cookie|cookieStore|\{[^{}]*\bcookie\b[^{}]*\}\s*=/i;
-  assert.doesNotMatch(read("src/reader.js"), readsCookie);
+  for (const file of ["src/reader.js", "src/unblock.js"]) {
+    assert.doesNotMatch(read(file), /^\s*(?:import|export)\b/m, file);
+    assert.doesNotMatch(read(file), readsCookie, file);
+  }
+  assert.doesNotMatch(read("src/unblock.js"), /\bclick\s*\(|dispatchEvent|\bsubmit|console|addEventListener/);
   assert.match("const { cookie } = document;", readsCookie);
 });
 
-test("step 8d review the popup and the reader know only two page messages", () => {
-  const known = ["find-privacy-pages", "read-page"];
+test("step 8d review the popup and the page scripts know only three page messages", () => {
+  const known = ["find-privacy-pages", "read-page", "unblock"];
   const typesIn = (source, pattern) => [...new Set([...source.matchAll(pattern)].map((match) => match[1]))].sort();
-  assert.deepEqual(typesIn(read("src/reader.js"), /\btype\s*===\s*"([^"]+)"/g), known);
+  assert.deepEqual(typesIn(read("src/reader.js"), /\btype\s*===\s*"([^"]+)"/g), known.slice(0, 2));
+  assert.deepEqual(typesIn(read("src/unblock.js"), /\btype\s*!==\s*"([^"]+)"/g), ["unblock"]);
+  assert.equal(read("src/unblock.js").match(/\btype\b/g).length, 2, "read once, compared once");
   assert.deepEqual(typesIn(read("src/popup.js"), /\baskPage\(\s*"([^"]+)"/g), known);
-  assert.equal(read("src/popup.js").match(/\baskPage\(/g).length, 3, "one function, two calls");
+  assert.equal(read("src/popup.js").match(/\baskPage\(/g).length, 4, "one function, three calls");
   assert.equal(read("src/reader.js").match(/\btype\b/g).length, 3, "read once, compared twice");
 });
 
@@ -475,7 +481,7 @@ test("step 9a page text is saved in one place, and only the popup can ask for it
   }
   assert.equal(follow.match(/\.storage\b/g).length, 7, "three reads, three writes and one listener");
   assert.doesNotMatch(follow, /sendMessage|console|browser\.(?:tabs|cookies|runtime)/);
-  for (const file of ["background", "content", "reader", "popup", "storage", "page", "policy-rules", "policy-cookies", "policy-changes", "cookie-db", "explain-cookie"]) {
+  for (const file of ["background", "content", "reader", "unblock", "popup", "storage", "page", "policy-rules", "policy-cookies", "policy-changes", "cookie-db", "explain-cookie"]) {
     const source = read(`src/${file}.js`);
     assert.equal(source.includes('"./follow.js"'), file === "popup", file);
     assert.doesNotMatch(source, /\.\s*clear\s*\(|followed:/, file);
@@ -856,6 +862,7 @@ async function loadPopup(tabsQuery) {
     "auto-reject": makePopupElement(),
     "read-page": makePopupElement(),
     "find-pages": makePopupElement(),
+    unblock: makePopupElement(),
     reading: makePopupElement(),
     "show-saved": makePopupElement(),
     saved: makePopupElement(),
@@ -1281,7 +1288,7 @@ test("step 4b2 no source file reads a value field", () => {
     (name) => name.endsWith(".ts") && !name.endsWith(".d.ts") && name !== "content.ts"
   );
   assert.deepEqual(files.sort(), [
-    "background.ts", "browser.ts", "cookie-db.ts", "explain-cookie.ts", "follow.ts", "page.ts", "policy-changes.ts", "policy-cookies.ts", "policy-rules.ts", "popup.ts", "reader.ts", "storage.ts",
+    "background.ts", "browser.ts", "cookie-db.ts", "explain-cookie.ts", "follow.ts", "page.ts", "policy-changes.ts", "policy-cookies.ts", "policy-rules.ts", "popup.ts", "reader.ts", "storage.ts", "unblock.ts",
   ]);
   for (const name of files) assert.deepEqual(findValueReads(readProject(`src/${name}`)), [], name);
 });

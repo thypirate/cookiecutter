@@ -209,15 +209,26 @@
       ].join("|") +
       ")$"
   );
+  // "5 a month", "20 bucks a year", "annual access: 40": a price without a currency sign.
+  const PERIOD =
+    "(?:day|week|month|year|dia|semana|mes|ano|jour|semaine|mois|an|tag|woche|monat|jahr|giorno|settimana|mese|anno)";
+  const EACH = "(?:/|per|an?|each|every|por|ao?|cada|al|par|chaque|pro|im|je|jede[nrs]?|ogni|all['’])";
+  const REGULAR =
+    "(?:weekly|yearly|annual(?:ly)?|semana(?:l|is|les)|anua(?:l|is|les)|mensais|hebdo\\w*|annuel\\w*|wochentlich\\w*|jahrlich\\w*|settimanal[ei]|annual[ei]|mensili)";
   // Here refusing can cost money or start a subscription. Compared without accents.
   const PAID = new RegExp(
+    `\\d ?p?(?: [^\\s\\d.!?]+){0,3} ?${EACH} ?${PERIOD}\\b|\\b${REGULAR}\\b[^.!?\\d]{0,25}\\d|\\d(?: [^\\s\\d.!?]+){0,2} ${REGULAR}\\b|` +
+      "\\bcosta(?:no)?(?: [a-z]+){0,2} \\d|\\b\\d+ ?p\\b|" +
     "subscri|suscri|subscrev|assinatura|abon[an]|abbona|ad-lite|[€£$¥]|\\b(?:" +
       [
         "eur|euros?|usd|dollars?|gbp|pounds?|cents?|chf|reais|prices?|costs?|fees?|pay|paying|paid|premium|membership",
         "dolar|dolares|libras?|centimos?|centavos?|centimes?|franken|francs",
-        "assin(?:e|a|am|ar|em|ante|antes)|(?:pur|plus|digital|probe|jahres|monats)?abos?",
+        "bucks?|pence|quid|pesos|couronnes?|kronen|corone|coroas|coronas|francos|franchi",
+        "custam?|cuestan?|coutent?|coute|kostet|kosten|tarif(?:a|as|e|s)?|tariff[ae]",
+        "assin(?:e|a|o|am|ar|em|ante|antes)|(?:pur|plus|digital|probe|jahres|monats|wochen|test|mini|schnupper)?abos?",
+        "(?:kauf|monats|jahres|wochen|einzel|sonder|aktions)preise?|(?:monats|jahres|mitglieds)beitrag|sottoscriv\\w*",
         "preco|precos|precio|precios|prix|preis|preise|prezzo|prezzi",
-        "pag(?:a|ar|are|o|ue|amento)|payer|payant\\w*|bezahl\\w*|kostenpflichtig\\w*",
+        "pag(?:a|ar|are|o|ue|hi|amento)|pay(?:er|ez)|payant\\w*|bezahl\\w*|kostenpflichtig\\w*",
         "per month|a month|monthly|mensal|mensual|mensuel\\w*|monatlich\\w*|mensile",
         "ad-free|(?:without|no|fewer) (?:ads|adverts|advertising)|sem (?:anuncios|publicidade)|sin (?:anuncios|publicidad)",
         "sans (?:publicite|pub)|ohne werbung|werbefrei\\w*|senza (?:pubblicita|annunci)",

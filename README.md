@@ -24,6 +24,9 @@ It is for people who care about privacy and are tired of cookie banners and popu
 - "Find privacy pages" lists the privacy and cookie pages linked on the open
   page. It knows English link names only. A page opens only when you press
   "Open".
+- "Unblock this page" hides a popup that covers the page and lets you scroll
+  again. It works only when you press it. It never clicks and does not refuse
+  cookies. Reload the page to bring the popup back.
 - "Follow" keeps a copy of an explained policy on your device, so that it can
   show what changed. Open the policy later and press "Explain this page": you
   see the changed, new and missing sentences. "Save this version" keeps the new
@@ -46,7 +49,7 @@ It is for people who care about privacy and are tired of cookie banners and popu
   some banners stay open.
 - It does not reject a banner when it sees words for a subscription or a price,
   because refusing could cost money there. It knows common words in English,
-  Portuguese, Spanish, French, German and Italian.
+  Portuguese, Spanish, French, German and Italian, and can miss a rare one.
 - It does not read or send cookie values.
 - It does not block network requests.
 - Necessary cookies always stay.
@@ -77,7 +80,10 @@ first in a separate browser profile. Firefox is not supported yet.
   with the same name that you keep.
 - Some banners stay open because The Platter does not click when it is
   unsure.
-- A page may stay locked after The Platter hides its banner.
+- A page may stay locked after The Platter hides its banner. Press "Unblock this
+  page" then.
+- "Unblock this page" leaves a popup alone when it could be the page itself. It
+  cannot show text that the site did not load.
 - The Platter does not work in private windows yet.
 
 ## For developers

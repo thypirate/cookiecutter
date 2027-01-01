@@ -233,6 +233,8 @@ async function loadPopup({
   elements["read-page"]._root = true;
   elements["find-pages"] = Object.assign(makeNode("button"), { disabled: true });
   elements["find-pages"]._root = true;
+  elements.unblock = Object.assign(makeNode("button"), { disabled: true });
+  elements.unblock._root = true;
   elements.reading._root = true;
   elements["show-saved"] = Object.assign(makeNode("button"), { disabled: true });
   elements["show-saved"]._root = true;
@@ -3216,6 +3218,28 @@ async function loadReader(reply, options = {}) {
   };
   return { elements, sent };
 }
+test("step 6c Unblock sends one exact message and says what happened", async () => {
+  const hid = "We hid what covered the page. Reload the page to bring it back. If it asked about cookies, it has no answer from this button.";
+  for (const [reply, text] of [
+    [{ url: PAGE_URL, hidden: 2, scroll: true }, hid],
+    [{ url: PAGE_URL, hidden: 1, scroll: false }, hid],
+    [{ url: PAGE_URL, hidden: 0, scroll: true }, "The page can scroll again. Reload the page to undo this."],
+    [{ url: PAGE_URL, hidden: 0, scroll: false }, "We found nothing that we can safely hide."],
+    [{ url: PAGE_URL + "2", hidden: 1, scroll: false }, "The page changed. Open The Platter again."],
+    [undefined, "Could not read this page. Reload it and try again."],
+  ]) {
+    const { elements, sent } = await loadReader(reply);
+    assert.equal(elements.unblock.disabled, false);
+    assert.equal(sent.length, 0, "nothing before the click");
+    await click(elements.unblock);
+    assert.deepEqual(sent, [[1, { type: "unblock", url: PAGE_URL }, { frameId: 0 }]]);
+    assert.deepEqual(readingText(elements), [text]);
+    assert.equal(mock.sentMessages.length, 0, "the worker is not asked");
+  }
+  const closed = await loadPopup({ tab: "chrome://settings" });
+  assert.equal(closed.unblock.disabled, true);
+});
+
 const ABOUT = "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. Open a topic to read the sentences. Explaining a page saves and sends nothing.";
 const LEGAL = "The rules can miss or misread things. This is not legal advice.";
 const NOT_FOUND = "We could not find a sentence about these. The page may still say something, in other words or in a menu, pop-up or picture.";

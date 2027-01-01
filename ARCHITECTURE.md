@@ -62,7 +62,8 @@ Manifest V3. Declares:
   emitted from `src/background.ts`.
 - **Action:** the toolbar popup (`src/popup.html`).
 - **Content scripts:** the banner list and banner handler run on every page and
-  frame, while `src/reader.js` is a separate plain script in the top frame only.
+  frame, while `src/reader.js` and `src/unblock.js` are separate plain scripts in the
+  top frame only.
 - **CSP:** `content_security_policy.extension_pages` only allows self-hosted
   scripts, styles and images, and blocks connections and form submissions.
 - **`minimum_chrome_version`:** `"130"`, because older versions do not report
@@ -369,7 +370,8 @@ popup using two paths that share one safety check:
    read as accept is never clicked. Nothing is clicked when the vendor's
    container, or any dialog, fixed layer or known container around the button,
    shows words for a price or a subscription (`PAID`, six languages, accents
-   ignored). An element without a `click()` method, such
+   ignored). It also knows prices without a currency sign, such as “5 a month”. The list
+   cannot be complete. An element without a `click()` method, such
    as an SVG link, is left alone, so its banner can still be hidden.
 4. **Hide fallback** — after 8 seconds of visible time, hide known banner
    containers — the curated CMP list plus the ~7,700 EasyList Cookie List
@@ -449,6 +451,24 @@ at most ten unique HTTP(S) addresses. Each has no user name or password, is
 no longer than 2,000 characters and is not a place on the current page. If a
 long page or an eleventh link stops the walk, it says there may be more.
 If no link was found by then, the popup says that only a part was searched.
+
+### `src/unblock.ts` — hide a popup that covers the page
+A plain content script in the top frame. It answers one message from our popup, `unblock`, with
+the same checks as the reader: our popup, this exact HTTP(S) address, a normal window. It never
+runs by itself, never clicks and saves nothing. A reload brings everything back.
+
+1. It looks at three points in the middle of the window (50%, 25% and 75% of the height) and takes
+   the outermost layer there. A layer is fixed, an open modal dialog, absolute with a z-index of 50
+   or more, or a shadow host whose own box is somewhere else.
+2. It hides the layer with `display: none`, but only if the layer holds no `main` or `article`, and
+   the page has at least 200 characters of text outside it and more outside than inside. This protects
+   app pages and video players. An open modal dialog is closed first, because it locks the page even
+   when it is hidden. A layer that could be the page itself ends the search.
+3. It repeats this at most eight times.
+4. If the page is taller than the window, it lets `html` and `body` scroll up and down again. Only
+   this button may change `overflow-y`. The automatic path in `content.ts` must never do it.
+
+It answers with the number of hidden layers and whether scrolling changed.
 
 ### `src/policy-rules.ts` — explain a policy in simple words
 This popup-only module is pure: text blocks and the site's host go in, and an
@@ -584,8 +604,8 @@ What you see when you click the toolbar icon.
    text never uses `innerHTML`.
 
 The popup adds disabled **Explain this page** and **Find privacy pages** buttons
-until it has a normal HTTP(S) page. `askPage()` sends one `read-page` or
-`find-privacy-pages` message to frame 0 and rechecks the active tab, address and
+until it has a normal HTTP(S) page. `askPage()` sends one `read-page`,
+`find-privacy-pages` or `unblock` message to frame 0 and rechecks the active tab, address and
 private-window flag before and after the answer. If anything changes, no text
 is shown. `tabs.onUpdated` takes a shown or expected result away when that tab
 reloads or gets another address; it needs no extra permission. A page that

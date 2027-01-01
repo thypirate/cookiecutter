@@ -3336,6 +3336,9 @@ test("step 9c a price in words, in six languages, stops every click", () => {
     "Naviguez sans publicité.", "Un petit prix.", "Für nur 5 Euro im Monat.", "Jetzt werbefrei lesen.", "Monatlich kündbar.",
     "Solo 5 euro al mese.", "Leggi senza pubblicità.",
     "Assine já para ler sem limites.", "Só para assinantes.", "Acesso completo por 5 dólares.", "Jetzt Abo sichern.", "Weiter mit Pur-Abo.", "Lisez sans pub.",
+    "Everything for 15 a year.", "Free trial, then 9.99 each month.", "Annual access: 40.", "Only 1.50 weekly.", "Read it for 50p.", "Just 5 bucks.",
+    "Leia tudo por 5 ao mês.", "Planos mensais a partir de 5.", "Cuesta solo 5.", "Plan anual: 30.", "Lisez tout pour 5 par mois.", "Formule annuelle à 30.",
+    "Alles lesen für 5 im Monat.", "Kostet nur 5.", "Schnupperabo für 5.", "Costa solo 5.", "Leggi tutto per 5 ogni mese.", "Solo 1,50 a settimana.",
   ];
   for (const text of texts) {
     const copy = [h("p", {}, "We use cookies."), h("p", {}, text), button("Accept all")];
@@ -3344,7 +3347,8 @@ test("step 9c a price in words, in six languages, stops every click", () => {
   }
   assert.equal(clicksIn({ className: "cky-consent-container" }, h("p", {}, "We use cookies. Read without ads for 5 euros."), button("Accept all"), button("Reject all")), 0, "ordinary label");
   assert.equal(clicksIn({ className: "cky-consent-container" }, h("p", {}, "We use cookies."), button("Accept all"), button("Reject all")), 1, "ordinary label, no price");
-  for (const text of ["We use cookies to measure European traffic.", "We use cookies to show ads and to keep our services free.", "We use cookies. Pode assinalar as opções ou levar a escolha a cabo."]) {
+  for (const text of ["We use cookies to measure European traffic.", "We use cookies to show ads and to keep our services free.", "We use cookies. Pode assinalar as opções ou levar a escolha a cabo.",
+    "We use cookies. We and our 842 partners keep your choice for 12 months.", "We use cookies. We ask you again after a year.", "We use cookies. Nuestros 120 socios guardan datos 13 meses."]) {
     assert.equal(clicksIn(FIXED, h("p", {}, text), button("Accept all"), button("Reject all cookies")), 1, text);
   }
 });

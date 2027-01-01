@@ -133,6 +133,9 @@ type TextBlock = {
 type PageLink = { label: string; address: string };
 type PrivacyLinks = { url: string; links: PageLink[]; more: boolean };
 
+// What "Unblock this page" did: hidden layers, and if the page can scroll again.
+type Unblocked = { url: string; hidden: number; scroll: boolean };
+
 type PageReading =
   | {
       ok: true;
