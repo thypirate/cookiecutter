@@ -6,11 +6,15 @@ import {
   deleteEverything,
   findFollowed,
   follow,
-  onFollowedChange,
-  getFollowed,
-  unfollow,
   type Followed,
+  getFollowed,
+  getVersions,
+  onFollowedChange,
+  type SavedVersion,
+  saveVersion,
+  unfollow,
 } from "./follow.js";
+import { comparePolicies, compareTopics, type TopicChange } from "./policy-changes.js";
 import { findCookieNames, type CookieMatch } from "./policy-cookies.js";
 import { explainPolicy, type PolicyPart, type PolicyTopic, type Verdict } from "./policy-rules.js";
 import {
@@ -799,7 +803,7 @@ function compareCookies(blocks: TextBlock[]): HTMLElement[] {
 }
 
 const FOLLOW_TEXT =
-  "Follow this policy to keep a copy of its text on this device. Later you can check what changed. If the page or its address shows your name or other personal details, they are saved too.";
+  "Follow this policy to keep a copy of its text on this device. When you explain it again later, you see what changed. If the page or its address shows your name or other personal details, they are saved too.";
 const NO_FOLLOW_TEXT =
   "You cannot follow this page. Its address has extra parts that could be about you or that change what the page shows.";
 const FOLLOWED_TEXT = "You follow this policy.";
@@ -809,11 +813,89 @@ const FOLLOW_ERRORS: Record<string, string> = {
   "too-big": "This page is too long to save. Nothing was changed.",
   full: "There is no room for another policy. Unfollow one first.",
   already: "You already follow this policy. The saved copy stays.",
+  "other-version": "The saved copy changed in the meantime. Press “Explain this page” again.",
 };
 
+const DAMAGED_TEXT = "The saved copy is damaged, so we cannot compare. Unfollow this policy and follow it again.";
+const NO_CHANGE_TEXT = "We found no change in the text since then.";
+const MOVED_TEXT = "The sentences are the same, but some are in another place now. There they can mean something else.";
+const COMPARED_TEXT =
+  "We compare only the sentences that we could read. A sentence that only moved is not shown, but in a new place it can mean something else.";
+const OTHER_TEXT =
+  "Most of the text is different. The site may also show another version of this page now, for example for another country.";
+const SAVE_VERSION_TEXT = "“Save this version” keeps this text and the one before it. Next time we compare with this one.";
+const MAX_CHANGES = 50;
+
+function dayOf(at: number): string {
+  return new Date(at).toLocaleDateString("en-GB", { dateStyle: "long" });
+}
+
 function savedOn(at: number | null): string {
-  if (at === null) return "We do not know when it was saved.";
-  return `Saved on ${new Date(at).toLocaleDateString("en-GB", { dateStyle: "long" })}.`;
+  return at === null ? "We do not know when it was saved." : `Saved on ${dayOf(at)}.`;
+}
+
+function showTopicChange({ title, before, after }: TopicChange): HTMLElement {
+  const sound = (verdict: Verdict | "none" | null) => (verdict && verdict !== "none" ? SOUNDS[verdict] : "");
+  let text = `${title}: before “${sound(before)}”, now “${sound(after)}”.`;
+  if (before === "none") text = `${title}: only the new text has a sentence about this.`;
+  if (after === "none") text = `${title}: only the old text has a sentence about this.`;
+  return makeElement("li", "", text);
+}
+
+function showGroup(title: string, rows: HTMLElement[][]): HTMLElement[] {
+  if (!rows.length) return [];
+  const details = makeElement("details");
+  const more = rows.length - MAX_CHANGES;
+  details.replaceChildren(
+    makeElement("summary", "", `${title}: ${rows.length}`),
+    ...rows.slice(0, MAX_CHANGES).flat(),
+    ...(more > 0 ? [makeElement("p", "", `And ${more} more.`)] : [])
+  );
+  return [details];
+}
+
+// What differs between two texts of one policy. Empty: nothing that we could see.
+function showChanges(head: string, before: TextBlock[], after: TextBlock[], host: string): HTMLElement[] {
+  const { changed, added, removed, same } = comparePolicies(before, after);
+  const count = changed.length + added.length + removed.length;
+  if (!count) return [];
+  const parts: HTMLElement[] = [makeElement("h2", "", head)];
+  if (count > same) parts.push(makeElement("p", "", OTHER_TEXT));
+  const [old, now] = [explainPolicy(before, host), explainPolicy(after, host)];
+  const topics = old.ok && now.ok ? compareTopics(old.parts, now.parts) : [];
+  if (topics.length) {
+    const list = makeElement("ul");
+    list.replaceChildren(...topics.map(showTopicChange));
+    parts.push(list);
+  }
+  const say = (text: string) => makeElement("p", "", text);
+  parts.push(
+    ...showGroup("Changed", changed.map((one) => [say("Before:"), showQuote([one.before]), say("Now:"), showQuote([one.after])])),
+    ...showGroup("New", added.map((text) => [showQuote([text])])),
+    ...showGroup("No longer there", removed.map((text) => [showQuote([text])])),
+    say(COMPARED_TEXT)
+  );
+  return parts;
+}
+
+// The page beside the saved copy. When nothing changed, the change before that.
+function compareSaved(address: string, versions: SavedVersion[], reading: PageReading & { ok: true }): HTMLElement[] {
+  const last = versions.at(-1);
+  if (!last) return [makeElement("p", "", DAMAGED_TEXT)];
+  const host = new URL(address).hostname;
+  const changes = showChanges(`What changed since ${dayOf(last.at)}`, last.blocks, reading.blocks, host);
+  if (changes.length) {
+    return [
+      ...changes,
+      makeElement("p", "", SAVE_VERSION_TEXT),
+      actionButton("Save this version", "", () => saveAgain(address, reading, last.at)),
+    ];
+  }
+  const first = versions.length > 1 ? versions[0] : undefined;
+  return [
+    makeElement("p", "", comparePolicies(last.blocks, reading.blocks).moved ? MOVED_TEXT : NO_CHANGE_TEXT),
+    ...(first ? showChanges(`What changed between ${dayOf(first.at)} and ${dayOf(last.at)}`, first.blocks, last.blocks, host) : []),
+  ];
 }
 
 function actionButton(text: string, about: string, action: () => Promise<void>): HTMLButtonElement {
@@ -835,8 +917,10 @@ async function showFollow(part: HTMLElement, reading: PageReading & { ok: true }
     return;
   }
   let followed: Followed | null;
+  let versions: SavedVersion[];
   try {
     followed = await findFollowed(address);
+    versions = await getVersions(address);
   } catch {
     part.replaceChildren(head, makeElement("p", "", SAVED_ERROR_TEXT));
     return;
@@ -845,6 +929,7 @@ async function showFollow(part: HTMLElement, reading: PageReading & { ok: true }
     head,
     makeElement("p", "", followed ? `${FOLLOWED_TEXT} ${savedOn(followed.at)}` : FOLLOW_TEXT),
     makeElement("p", "", address),
+    ...(followed ? compareSaved(address, versions, reading) : []),
     followed
       ? actionButton("Unfollow", "", () => stopFollowing(address))
       : actionButton("Follow", "", () => startFollowing(address, reading))
@@ -887,6 +972,16 @@ async function startFollowing(address: string, reading: PageReading & { ok: true
   await redrawSaved();
 }
 
+async function saveAgain(address: string, reading: PageReading & { ok: true }, last: number): Promise<void> {
+  try {
+    const saved = await saveVersion(address, reading, Date.now(), last);
+    setStatus(saved.ok ? "Saved. Next time we compare with this version." : FOLLOW_ERRORS[saved.error] ?? SAVE_FOLLOW_ERROR_TEXT);
+  } catch {
+    setStatus(SAVE_FOLLOW_ERROR_TEXT);
+  }
+  await redrawSaved();
+}
+
 async function stopFollowing(address: string): Promise<void> {
   try {
     const done = await unfollow(address);
@@ -898,7 +993,7 @@ async function stopFollowing(address: string): Promise<void> {
 }
 
 const SAVED_TEXT =
-  "Your Allow and Refuse answers, your settings and the policies you follow are saved on this device only.";
+  "Your Allow and Refuse answers, your settings and the policies you follow are saved on this device only. To see what changed, open a policy and press “Explain this page” there.";
 const DELETE_TEXT =
   "This deletes your answers, your settings and every policy you follow. It does not delete cookies now. After that the standard answers count again: auto-reject is on, and cookies for statistics, advertising and social media can be deleted.";
 
@@ -918,6 +1013,8 @@ async function showSaved(): Promise<void> {
       makeElement("p", "page-link", title),
       makeElement("p", "", address),
       makeElement("p", "", savedOn(at)),
+      // A damaged address is shown, but never opened.
+      ...(addressToFollow(address) === address ? [actionButton("Open", title, () => openAddress(address))] : []),
       actionButton("Unfollow", title, () => stopFollowing(address))
     );
   }
@@ -1058,14 +1155,18 @@ function showLinks({ links, more }: PrivacyLinks): void {
   $reading.replaceChildren(...parts);
 }
 
-// The only place that opens a page: an address that the popup shows, for a page
-// that is still open.
+// A link of the page opens only while that page is still open.
 async function openLink(address: string): Promise<void> {
   const version = pageVersion;
   if (!(await openTab()) || version !== pageVersion) {
     sayReading(PAGE_CHANGED_SAVE_TEXT);
     return;
   }
+  await openAddress(address);
+}
+
+// The only place that opens a page: an address that the popup shows.
+async function openAddress(address: string): Promise<void> {
   try {
     await browser.tabs.create({ url: address });
   } catch {

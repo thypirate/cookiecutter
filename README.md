@@ -22,11 +22,15 @@ It is for people who care about privacy and are tired of cookie banners and popu
 - "Find privacy pages" lists the privacy and cookie pages linked on the open
   page. It knows English link names only. A page opens only when you press
   "Open".
-- "Follow" keeps a copy of an explained policy on your device, so that a later
-  version can show what changed. A page cannot be followed when its address has
+- "Follow" keeps a copy of an explained policy on your device, so that it can
+  show what changed. Open the policy later and press "Explain this page": you
+  see the changed, new and missing sentences. "Save this version" keeps the new
+  text and the one before it, never more than two. A page cannot be followed
+  when its address has
   a query (a part after "?"), or looks like it has a session, a mail address or
   a code. Check the address before you press "Follow": a name in it is saved
-  too. "What is saved here" lists the policies you follow. There you can
+  too. "What is saved here" lists the policies you follow; each one has an
+  "Open" button. There you can
   unfollow one or delete everything The Platter has saved. That deletes no
   cookies now. After it the standard answers count again, so tracking cookies
   can be deleted later.

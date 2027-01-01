@@ -3,7 +3,7 @@
 import browser from "./browser.js";
 import { withChoiceLock } from "./storage.js";
 
-type SavedVersion = { at: number; blocks: TextBlock[]; hiddenText: boolean; gaps: boolean };
+export type SavedVersion = { at: number; blocks: TextBlock[]; hiddenText: boolean; gaps: boolean };
 type SavedPolicy = { title: string; versions: SavedVersion[] };
 export type Followed = { address: string; title: string; at: number | null };
 export type FollowResult = { ok: true } | { ok: false; error: string };
@@ -11,7 +11,8 @@ export type FollowResult = { ok: true } | { ok: false; error: string };
 // One record for each address, so that one write never touches another policy.
 const PREFIX = "followed:";
 const MAX_ADDRESS = 2000;
-const MAX_RECORD = 256 * 1024;
+// For one version. A record has at most two: the last one and the one before it.
+const MAX_VERSION = 256 * 1024;
 const MAX_TOTAL = 5 * 1024 * 1024;
 
 // A path of ordinary words. No session, mail address or hidden query fits it.
@@ -80,20 +81,67 @@ export async function findFollowed(address: string): Promise<Followed | null> {
   return Object.hasOwn(found, key) ? describe(key, found[key]) : null;
 }
 
+const KINDS = new Set<unknown>(["heading", "paragraph", "item", "cell"]);
+
+function isVersion(value: unknown): value is SavedVersion {
+  if (!value || typeof value !== "object") return false;
+  const { at, blocks } = value as UnknownRecord;
+  return (
+    typeof at === "number" &&
+    !Number.isNaN(new Date(at).getTime()) &&
+    Array.isArray(blocks) &&
+    blocks.every((block: unknown) => {
+      const { kind, text } = (block && typeof block === "object" ? block : {}) as UnknownRecord;
+      return KINDS.has(kind) && typeof text === "string";
+    })
+  );
+}
+
+// Oldest first. Empty when the record is missing or damaged.
+function versionsIn(record: unknown): SavedVersion[] {
+  const { versions } = (record && typeof record === "object" ? record : {}) as UnknownRecord;
+  return Array.isArray(versions) && versions.length <= 2 && versions.every(isVersion) ? versions : [];
+}
+
+export async function getVersions(address: string): Promise<SavedVersion[]> {
+  const key = PREFIX + address;
+  const found: UnknownRecord = await browser.storage.local.get(key);
+  return versionsIn(found[key]);
+}
+
+// Writes one record, when it fits beside the others.
+async function save(key: string, record: SavedPolicy, records: [string, unknown][]): Promise<FollowResult> {
+  const total = records.filter(([saved]) => saved !== key).reduce((sum, [saved, one]) => sum + sizeOf(saved, one), sizeOf(key, record));
+  if (total > MAX_TOTAL) return { ok: false, error: "full" };
+  await browser.storage.local.set({ [key]: record });
+  return { ok: true };
+}
+
 // Saves the first version. It never replaces one that is already there.
 export function follow(address: string, reading: PageReading & { ok: true }, at: number): Promise<FollowResult> {
   return withChoiceLock<FollowResult>(async () => {
     const key = PREFIX + address;
     const { title, blocks, hiddenText, gaps } = reading;
     const record: SavedPolicy = { title, versions: [{ at, blocks, hiddenText, gaps }] };
-    const size = sizeOf(key, record);
-    if (size > MAX_RECORD) return { ok: false, error: "too-big" };
+    if (sizeOf(key, record) > MAX_VERSION) return { ok: false, error: "too-big" };
     const records = await savedRecords();
     if (records.some(([saved]) => saved === key)) return { ok: false, error: "already" };
-    const total = records.reduce((sum, [saved, one]) => sum + sizeOf(saved, one), size);
-    if (total > MAX_TOTAL) return { ok: false, error: "full" };
-    await browser.storage.local.set({ [key]: record });
-    return { ok: true };
+    return save(key, record, records);
+  }) as Promise<FollowResult>;
+}
+
+// Adds the new text and keeps the one before it. "last" is the date of the
+// version that the user compared with: another popup may have saved since then.
+export function saveVersion(address: string, reading: PageReading & { ok: true }, at: number, last: number): Promise<FollowResult> {
+  return withChoiceLock<FollowResult>(async () => {
+    const key = PREFIX + address;
+    const { title, blocks, hiddenText, gaps } = reading;
+    const version: SavedVersion = { at, blocks, hiddenText, gaps };
+    if (sizeOf(key, { title, versions: [version] }) > MAX_VERSION) return { ok: false, error: "too-big" };
+    const records = await savedRecords();
+    const before = versionsIn(records.find(([saved]) => saved === key)?.[1]).at(-1);
+    if (before?.at !== last) return { ok: false, error: "other-version" };
+    return save(key, { title, versions: [before, version] }, records);
   }) as Promise<FollowResult>;
 }
 

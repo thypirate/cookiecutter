@@ -3566,7 +3566,7 @@ test("step 8d a page that we cannot explain is not compared", async () => {
 const FOLLOWED = "followed:" + PAGE_URL;
 const savedText = (elements) => walk(elements.saved).map((node) => node.textContent).filter(Boolean);
 const followText = (elements) => byClass(elements.reading, "follow").flatMap((part) => walk(part)).map((node) => node.textContent).filter(Boolean);
-const FOLLOW_ASK = "Follow this policy to keep a copy of its text on this device. Later you can check what changed. If the page or its address shows your name or other personal details, they are saved too.";
+const FOLLOW_ASK = "Follow this policy to keep a copy of its text on this device. When you explain it again later, you see what changed. If the page or its address shows your name or other personal details, they are saved too.";
 const press = (root, text) => click(buttonIn(root, text));
 
 test("step 9a only Follow saves, and it saves exactly the text that was explained", async () => {
@@ -3585,7 +3585,8 @@ test("step 9a only Follow saves, and it saves exactly the text that was explaine
   assert.ok(Math.abs(Date.now() - at) < 60_000);
   assert.deepEqual(version, { blocks: READING.blocks, hiddenText: READING.hiddenText, gaps: READING.gaps });
   assert.equal(elements.status.textContent, "Saved. You follow this policy now.");
-  const [, now, address, button] = followText(elements);
+  const [, now, address, same, button] = followText(elements);
+  assert.equal(same, "We found no change in the text since then.");
   assert.match(now, /^You follow this policy\. Saved on \d{1,2} [A-Z][a-z]+ \d{4}\.$/);
   assert.deepEqual([address, button], [PAGE_URL, "Unfollow"]);
   assert.deepEqual([sent.length, mock.sentMessages.length], [1, messages], "no second read and no message");
@@ -3625,15 +3626,15 @@ test("step 9a the saved list shows each policy as text and can unfollow it", asy
   assert.equal(elements["show-saved"].disabled, false);
   await click(elements["show-saved"]);
   assert.deepEqual(savedText(elements), [
-    "Your Allow and Refuse answers, your settings and the policies you follow are saved on this device only.",
+    "Your Allow and Refuse answers, your settings and the policies you follow are saved on this device only. To see what changed, open a policy and press “Explain this page” there.",
     "You do not follow any policy.", "Delete everything",
   ]);
   mock.store["followed:https://b.test/p"] = { title: "<b>B</b>", versions: [{ at: Date.UTC(2027, 0, 5, 12), blocks: [] }] };
   mock.store["followed:https://a.test/p"] = "damaged";
   await click(elements["show-saved"]);
   assert.deepEqual(savedText(elements).slice(1), [
-    "https://a.test/p", "https://a.test/p", "We do not know when it was saved.", "Unfollow",
-    "<b>B</b>", "https://b.test/p", "Saved on 5 January 2027.", "Unfollow", "Delete everything",
+    "https://a.test/p", "https://a.test/p", "We do not know when it was saved.", "Open", "Unfollow",
+    "<b>B</b>", "https://b.test/p", "Saved on 5 January 2027.", "Open", "Unfollow", "Delete everything",
   ]);
   await press(elements.saved, "Unfollow");
   assert.deepEqual(Object.keys(mock.store).filter((key) => key.startsWith("followed:")), ["followed:https://b.test/p"]);
@@ -3783,4 +3784,107 @@ test("step 9a review the comparison goes away when one cookie takes the place of
   await click(byTag(sectionFor(elements, "Analytics"), "button").find((button) => button.textContent === "Allow"));
   assert.deepEqual(groupsOf(elements), []);
   assert.equal(sent.length, 1);
+});
+
+// ── Step 9b: what changed ───────────────────────────────────────────────────
+const DAY = Date.UTC(2026, 11, 1, 12);
+const withTexts = (...texts) => [...READING.blocks, ...texts.map((text) => ({ kind: "paragraph", text }))];
+const savedCopy = (...versions) => ({ title: "P", versions: versions.map((blocks, index) => ({ at: DAY + index * 86_400_000, blocks, hiddenText: false, gaps: false })) });
+const COMPARED = "We compare only the sentences that we could read. A sentence that only moved is not shown, but in a new place it can mean something else.";
+const openSaved = async (record, blocks) => {
+  const loaded = await loadReader({ ...READING, blocks }, { setup: () => { mock.store = { [FOLLOWED]: record }; } });
+  await click(loaded.elements["read-page"]);
+  return loaded;
+};
+
+test("step 9b explaining a followed policy shows what changed, as text", async () => {
+  const before = withTexts("We keep your data for 12 months after you leave.", "We collect your <b>address</b>.");
+  const after = withTexts("We keep your data for 24 months after you leave.", "<img src=x> is new here.");
+  const { elements, sent } = await openSaved(savedCopy(before), after);
+  const text = followText(elements);
+  assert.deepEqual(text, [
+    "Follow", "You follow this policy. Saved on 1 December 2026.", PAGE_URL,
+    "What changed since 1 December 2026",
+    "Changed: 1", "Before:", "We keep your data for 12 months after you leave.", "Now:", "We keep your data for 24 months after you leave.",
+    "New: 1", "<img src=x> is new here.",
+    "No longer there: 1", "We collect your <b>address</b>.",
+    COMPARED, "“Save this version” keeps this text and the one before it. Next time we compare with this one.",
+    "Save this version", "Unfollow",
+  ]);
+  assert.equal(sent.length, 1, "one read");
+  assert.equal(mock.setCalls.length, 0, "nothing is saved by comparing");
+});
+
+test("step 9b saving keeps both texts, and then shows the change before", async () => {
+  const before = withTexts("We keep your data for 12 months after you leave.");
+  const after = withTexts("We keep your data for 24 months after you leave.");
+  const { elements } = await openSaved(savedCopy(before), after);
+  await press(elements.reading, "Save this version");
+  await afterEvents();
+  assert.equal(elements.status.textContent, "Saved. Next time we compare with this version.");
+  assert.deepEqual(mock.store[FOLLOWED].versions.map(({ blocks }) => blocks), [before, after]);
+  assert.equal(mock.store[FOLLOWED].title, READING.title);
+  const text = followText(elements);
+  assert.equal(text[3], "We found no change in the text since then.");
+  assert.match(text[4], /^What changed between 1 December 2026 and \d{1,2} [A-Z][a-z]+ \d{4}$/);
+  assert.ok(text.includes("Changed: 1"));
+  assert.ok(!text.includes("Save this version"), "nothing new to save");
+});
+
+test("step 9b a version that another popup saved is not lost", async () => {
+  const { elements } = await openSaved(savedCopy(withTexts("One old sentence.")), withTexts("One new sentence here."));
+  const other = savedCopy(withTexts("One old sentence."), withTexts("The other popup."));
+  mock.store[FOLLOWED] = structuredClone(other);
+  await press(elements.reading, "Save this version");
+  assert.equal(elements.status.textContent, "The saved copy changed in the meantime. Press “Explain this page” again.");
+  assert.deepEqual(mock.store[FOLLOWED], other);
+  mock.setImpl = async () => { throw new Error("quota"); };
+  await press(elements.reading, "Save this version");
+  assert.equal(elements.status.textContent, "Could not save this policy. Nothing was changed.");
+  assert.deepEqual(mock.store[FOLLOWED], other);
+});
+
+test("step 9b a damaged copy and a very different page are said", async () => {
+  const damaged = await openSaved({ title: "P", versions: [{ at: DAY, blocks: [{ kind: "paragraph" }] }] }, READING.blocks);
+  assert.ok(followText(damaged.elements).includes("The saved copy is damaged, so we cannot compare. Unfollow this policy and follow it again."));
+  assert.ok(!followText(damaged.elements).includes("Save this version"));
+  const DIFFERENT = "Most of the text is different. The site may also show another version of this page now, for example for another country.";
+  const other = await openSaved(savedCopy([{ kind: "paragraph", text: "A text about bread." }]), READING.blocks);
+  assert.ok(followText(other.elements).includes(DIFFERENT));
+  const same = await openSaved(savedCopy(READING.blocks), withTexts("One more."));
+  assert.ok(!followText(same.elements).includes(DIFFERENT));
+});
+
+test("step 9b a page with the same sentences in another order is said", async () => {
+  const MOVED = "The sentences are the same, but some are in another place now. There they can mean something else.";
+  const { elements } = await openSaved(savedCopy(withTexts("First one.", "Second one.")), withTexts("Second one.", "First one."));
+  assert.deepEqual(followText(elements).slice(3), [MOVED, "Unfollow"]);
+});
+
+test("step 9b only 50 changes of a kind are shown, and the rest are counted", async () => {
+  const many = Array.from({ length: 53 }, (_, i) => `Alpha${i} beta${i} gamma${i}.`);
+  const { elements } = await openSaved(savedCopy(READING.blocks), withTexts(...many));
+  const text = followText(elements);
+  assert.ok(text.includes("New: 53") && text.includes("And 3 more.") && text.includes(many[49]) && !text.includes(many[50]));
+});
+
+test("step 9b a topic that sounds different now is named", async () => {
+  const no = [READING.blocks[0], ...withTexts("We do not sell your personal data.").slice(-1), ...READING.blocks.slice(1).filter(({ text }) => !/sell/.test(text))];
+  const yes = no.map((block) => (/sell/.test(block.text) ? { ...block, text: "We sell your personal data." } : block));
+  const { elements } = await openSaved(savedCopy(no), yes);
+  assert.ok(followText(elements).includes("Selling data: before “sounds like no”, now “sounds like yes”."), followText(elements).join(" | "));
+});
+
+test("step 9b a followed policy opens from the list, a damaged address does not", async () => {
+  const elements = await loadPopup({ tab: "chrome://settings" });
+  const opened = [];
+  globalThis.chrome.tabs.create = async (...args) => { opened.push(args); };
+  mock.store[FOLLOWED] = savedCopy(READING.blocks);
+  mock.store["followed:javascript:alert(1)"] = {};
+  await click(elements["show-saved"]);
+  assert.deepEqual(opened, []);
+  const buttons = byTag(elements.saved, "button").filter((button) => button.textContent === "Open");
+  assert.equal(buttons.length, 1);
+  await click(buttons[0]);
+  assert.deepEqual(opened, [[{ url: PAGE_URL }]]);
 });

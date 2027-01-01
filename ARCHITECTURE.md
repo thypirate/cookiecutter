@@ -490,6 +490,16 @@ cookie does or that the site hides something.
 The page is compared only when `explainPolicy()` accepts it as an English
 privacy or cookie policy.
 
+### `src/policy-changes.ts` — what changed in a policy
+This popup-only module is pure. It compares two texts sentence by sentence. The
+same sentences are taken out one to one; other quote marks and spaces do not
+count as a change. A changed sentence is a pair that shares most words (at
+least 0.65, and 0.10 better than any other, on both sides). Everything else is
+new or gone. Over 4,000,000 possible pairs it does not look for pairs. Long
+sentences are cut, but never between the first and the last difference. `moved` is set when only the
+order differs. `compareTopics()` names topics that sound different or that only
+one text has.
+
 ### `src/follow.ts` — followed policies
 This popup-only module is the only place that saves page text. It accepts an
 address only when `addressToFollow()` can keep its origin and path without a
@@ -498,9 +508,12 @@ have only letters, digits, spaces and a few signs, so a session, a mail address
 or an escaped query is refused. So is a long mix of letters and digits. A plain
 name in a path cannot be recognised; the popup shows the address first. Each address is
 stored once as a
-`{ title, versions: [{ at, blocks, hiddenText, gaps }] }` record with one
-version for now. The record is limited to 256 KiB and all followed policies to
-5 MiB, counted in UTF-8 bytes with their keys. A save never replaces, cuts or
+`{ title, versions: [{ at, blocks, hiddenText, gaps }] }` record with at most
+two versions, oldest first. The 256 KiB limit is per version, and all followed
+policies are limited to 5 MiB, counted in UTF-8 bytes with their keys.
+`getVersions()` returns an empty list for a damaged record. `saveVersion()`
+keeps the version before and refuses to save when the last saved date is not
+the one the user compared with. A save never replaces, cuts or
 pushes out another record. Damaged records are still listed so that they can be
 deleted. `onFollowedChange()` tells the popup when a policy was saved or deleted,
 also by another popup. `deleteEverything()` clears all of `storage.local`, including answers
@@ -585,8 +598,13 @@ compared. When the listed names change, the comparison goes away and the popup
 asks for a new click; it does not read the page again by itself.
 
 The **Follow** section appears only for an accepted explanation. A new page
-takes it away. **What is saved here** also works without a web page. It lists
-followed policies and asks for a second click before **Delete everything**.
+takes it away. Explaining a followed page also compares it with the last saved
+version and saves nothing. When nothing changed and there are two versions,
+it shows the change between those two. At most 50 entries per group are shown
+and the rest is counted. **What is saved here** also works without a web page.
+It lists followed policies with **Open** buttons for valid addresses and asks
+for a second click before **Delete everything**. `openLink()` and that button
+both use `openAddress()`, which has the one `browser.tabs.create` call.
 Follow, Unfollow, listing and deleting all use the shared busy state. When
 another popup changes what is saved, the section and an open list are drawn
 again and an old message goes away. During an action that waits until the end.

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mock, reset } from "./helpers.mjs";
-import { addressToFollow, deleteEverything, findFollowed, follow, getFollowed, unfollow } from "../dist/src/follow.js";
+import { addressToFollow, deleteEverything, findFollowed, follow, getFollowed, getVersions, saveVersion, unfollow } from "../dist/src/follow.js";
 
 const reading = (text = "We keep data.") => ({
   ok: true, url: "https://a.test/p", title: "Policy", lang: "en", hiddenText: false, gaps: true, blocks: [{ kind: "paragraph", text }],
@@ -130,4 +130,57 @@ test("step 9a review the limit for all counts every byte of every key, and saves
   assert.deepEqual(last, [{ ok: true }, { ok: false, error: "full" }]);
   delete mock.store[key];
   assert.equal(JSON.stringify(mock.store), before, "the others are as they were");
+});
+
+test("step 9b a new version keeps the one before it and nothing older", async () => {
+  reset();
+  const textsOf = async () => (await getVersions(A)).map(({ at, blocks }) => [at, blocks[0].text]);
+  assert.deepEqual(await getVersions(A), []);
+  assert.deepEqual(await saveVersion(A, reading("One."), 1, 1), { ok: false, error: "other-version" }, "not followed");
+  assert.deepEqual(mock.store, {});
+  await follow(A, reading("One."), 1);
+  assert.deepEqual(await saveVersion(A, { ...reading("Two."), title: "New title", hiddenText: true }, 2, 1), { ok: true });
+  assert.deepEqual(await textsOf(), [[1, "One."], [2, "Two."]]);
+  assert.deepEqual(await findFollowed(A), { address: A, title: "New title", at: 2 });
+  assert.equal((await getVersions(A))[1].hiddenText, true);
+  assert.deepEqual(await saveVersion(A, reading("Three."), 3, 2), { ok: true });
+  assert.deepEqual(await textsOf(), [[2, "Two."], [3, "Three."]]);
+  assert.deepEqual(await saveVersion(A, reading("Old popup."), 4, 2), { ok: false, error: "other-version" });
+  assert.deepEqual(await textsOf(), [[2, "Two."], [3, "Three."]]);
+  const both = await Promise.all([saveVersion(A, reading("Left."), 5, 3), saveVersion(A, reading("Right."), 6, 3)]);
+  assert.deepEqual(both, [{ ok: true }, { ok: false, error: "other-version" }]);
+  assert.deepEqual(await textsOf(), [[3, "Three."], [5, "Left."]]);
+});
+
+test("step 9b a version that does not fit changes nothing", async () => {
+  reset();
+  await follow(A, reading("One."), 1);
+  const before = JSON.stringify(mock.store);
+  assert.deepEqual(await saveVersion(A, reading("x".repeat(256 * KB)), 2, 1), { ok: false, error: "too-big" });
+  assert.equal(JSON.stringify(mock.store), before);
+  assert.deepEqual(await saveVersion(A, reading("x".repeat(250 * KB)), 2, 1), { ok: true });
+  assert.deepEqual(await saveVersion(A, reading("y".repeat(250 * KB)), 3, 2), { ok: true }, "two big versions fit");
+  for (let i = 0; i < 18; i++) mock.store[`followed:https://b.test/${i}`] = "z".repeat(250 * KB);
+  const full = JSON.stringify(mock.store);
+  assert.deepEqual(await saveVersion(A, reading("w".repeat(255 * KB)), 4, 3), { ok: true }, "its own old size does not count");
+  mock.store["followed:https://b.test/18"] = "z".repeat(120 * KB);
+  const fuller = JSON.stringify(mock.store);
+  assert.notEqual(full, fuller);
+  assert.deepEqual(await saveVersion(A, reading("v".repeat(255 * KB)), 5, 4), { ok: false, error: "full" });
+  assert.equal(JSON.stringify(mock.store), fuller);
+});
+
+test("step 9b a damaged copy is not compared and not replaced", async () => {
+  const good = { at: 1, blocks: [{ kind: "paragraph", text: "x" }] };
+  for (const record of [
+    null, "x", {}, { versions: [] }, { versions: [null] }, { versions: [{ at: "1", blocks: [] }] }, { versions: [{ at: 1e20, blocks: [] }] },
+    { versions: [{ at: 1, blocks: "x" }] }, { versions: [{ at: 1, blocks: [null] }] }, { versions: [{ at: 1, blocks: [{ kind: "x", text: "x" }] }] },
+    { versions: [{ at: 1, blocks: [{ kind: "item", text: 1 }] }] }, { versions: [good, good, good] },
+  ]) {
+    reset();
+    mock.store = { ["followed:" + A]: record };
+    assert.deepEqual(await getVersions(A), [], JSON.stringify(record));
+    assert.deepEqual(await saveVersion(A, reading(), 2, 1), { ok: false, error: "other-version" });
+    assert.deepEqual(mock.store, { ["followed:" + A]: record });
+  }
 });

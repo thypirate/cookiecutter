@@ -34,7 +34,7 @@ Manifest V3. There are three separate contexts:
 | Context | Files | Module type |
 |---|---|---|
 | Service worker | `src/background.ts` | ES module |
-| Popup | `src/popup.html`, `src/popup.ts`, `src/popup.css`, `src/follow.ts`, `src/policy-rules.ts`, `src/policy-cookies.ts` | ES module |
+| Popup | `src/popup.html`, `src/popup.ts`, `src/popup.css`, `src/follow.ts`, `src/policy-changes.ts`, `src/policy-rules.ts`, `src/policy-cookies.ts` | ES module |
 | Shared by worker and popup | `src/page.ts` | ES module |
 | Every page and frame | `src/banner-db.js`, then `src/content.ts` | Classic scripts. `import` does not work here. |
 | Every page, top frame | `src/reader.ts` | Classic script |
@@ -48,7 +48,7 @@ Manifest V3. There are three separate contexts:
 
 **Reading:** after a click, the popup uses one `askPage()` call to ask for `read-page` or `find-privacy-pages`. The top-frame reader answers only our popup for the same normal HTTP(S) page. `read-page` reads the whole body, not only `main`, and returns visible headings, paragraphs, list items and cells. Menus, dialogs, fixed layers, frames and pictures are left out. Inside a sentence they leave `[…]` and set `gaps`, and so do a visible form field and words from the style sheet. It refuses empty or over-limit pages without cutting them. Then `policy-rules.ts` sorts the sentences by topic and says how they sound, and the popup shows them. For an accepted English policy, `policy-cookies.ts` also shows what the page says about the cookie names still listed in the popup. The popup takes the result away when the tab reloads or gets a new address. `find-privacy-pages` checks visible link names for English privacy or cookie pages and returns safe addresses; `openLink()` opens one only after another **Open** click and a page check. Page text and links stay in the popup and are never logged or sent to a server, a page or the worker by us. Page text is saved only after **Follow**, by `src/follow.ts`. Links are never saved.
 
-**Storage** (`storage.local`): `policy` (per category), `siteChoices[storeId][key][category]` (per site key, wins over `policy`), `policyAcks` (global warning acknowledgements per category), `siteChoiceAcks[storeId][key][category]` (site warning acknowledgements), `autoReject`, and `followed:<address>` (title and versions of a followed policy, written only by `src/follow.ts`, in the popup, under `withChoiceLock`). Keys come from `siteKeys(host)`; `covers(host, cookie)` decides whether a cookie belongs to a host. Old `sites` and `siteAcks` are never read.
+**Storage** (`storage.local`): `policy` (per category), `siteChoices[storeId][key][category]` (per site key, wins over `policy`), `policyAcks` (global warning acknowledgements per category), `siteChoiceAcks[storeId][key][category]` (site warning acknowledgements), `autoReject`, and `followed:<address>` (the title and at most two versions of a followed policy, written only by `src/follow.ts`, in the popup, under `withChoiceLock`). Keys come from `siteKeys(host)`; `covers(host, cookie)` decides whether a cookie belongs to a host. Old `sites` and `siteAcks` are never read.
 
 `src/ai.ts` is a stub that returns `null`. `ARCHITECTURE.md` has the long explanation of each file.
 
@@ -65,7 +65,8 @@ Manifest V3. There are three separate contexts:
 - Page scripts may not use `new URL(...)` or assign `href`, because the scanner forbids it. Use a link's own `href`.
 - Never let `src/policy-rules.ts` say what a company does, only how a sentence sounds. In doubt the sound is `unclear`. Do not use `.replace` or `.search` in `src/policy-rules.ts`.
 - `src/policy-cookies.ts` says where a name is, never what the cookie does or that a site hides something.
-- Only `src/follow.ts` may save page text, and only after a click on Follow. Never send it to the worker. `storage.onChanged` also brings a saved record to `src/content.ts` in other tabs: never read it there.
+- Only `src/follow.ts` may save page text, and only after a click on Follow or "Save this version". Never send it to the worker. `storage.onChanged` also brings a saved record to `src/content.ts` in other tabs: never read it there.
+- `src/policy-changes.ts` says only what differs in the text. Never let the popup say "no change" when something was ignored.
 - A later sentence of a banner may only have words from `BANNER_TEXT` in `src/content.ts`. Add a word only when it cannot change what the dialog asks.
 - Cookie names come from websites. Put them in the page with `textContent`, never `innerHTML`.
 - `test/helpers.mjs` must load before any `src` module. It installs the fake `chrome` object.
