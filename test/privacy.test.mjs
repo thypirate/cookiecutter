@@ -394,13 +394,13 @@ test("manifest keeps only cookies, storage and existing host access", () => {
 test("step 5b the version is the same everywhere", () => {
   const packageJson = JSON.parse(readProject("package.json"));
   const packageLock = JSON.parse(readProject("package-lock.json"));
-  assert.equal(manifest.version, "0.3.0");
-  assert.equal(packageJson.version, "0.3.0");
-  assert.equal(packageLock.version, "0.3.0");
-  assert.equal(packageLock.packages[""].version, "0.3.0");
+  assert.equal(manifest.version, "0.4.0");
+  assert.equal(packageJson.version, "0.4.0");
+  assert.equal(packageLock.version, "0.4.0");
+  assert.equal(packageLock.packages[""].version, "0.4.0");
   assert.match(
     readProject("README.md"),
-    /The Platter is an early 0\.3\.0 release\./
+    /The Platter is an early 0\.4\.0 release\./
   );
 });
 
