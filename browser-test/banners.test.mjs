@@ -71,6 +71,10 @@ test("a button that nobody can see is not clicked", async () => {
     "/plain": page(clear),
     "/covered": page(`${clear}<div style="position:fixed;inset:0;z-index:9;background:#fff">Something else</div>`),
     "/glass": page(`${clear}<div style="position:fixed;inset:0;z-index:9;background:#fff;pointer-events:none">Something else</div>`),
+    "/added": page(`${clear}<style>body::after{content:"";position:fixed;inset:0;z-index:9;background:#000;pointer-events:none}</style>`),
+    "/drawn": page(`${clear}<svg viewBox="0 0 9 9" preserveAspectRatio="none" style="position:fixed;inset:0;width:100%;height:100%;z-index:9;pointer-events:none"><rect width="9" height="9"/></svg>`),
+    "/nested": page(`${clear}<div style="position:fixed;inset:0;z-index:9;pointer-events:none"><div style="position:absolute;inset:0;z-index:-1;background:#000"></div></div>`),
+    "/behind": page(`${clear}<div style="position:fixed;inset:0;z-index:-1;background:#eee;pointer-events:none"></div><style>body::before{content:"";position:fixed;inset:0;z-index:-1;background:#eee;pointer-events:none}</style>`),
     "/cut": page(clear.replace("<button type=\"button\">Reject", "<button type=\"button\" style=\"position:relative;top:0\">Reject").replace(/(<button[^>]*>Reject all cookies<\/button>)/, `<div style="height:1px;overflow:hidden">$1</div>`)),
     "/edge": page(clear.replace("bottom:0", "bottom:auto;top:calc(100vh - 1px)").replace(`<p>${WE_USE}</p>`, `<p style="float:right;margin:0">${WE_USE}</p>`)),
     "/below": page(`<div style="height:4200px"></div><iframe src="http://other.test/plain" style="width:650px;height:400px"></iframe>`),
@@ -79,7 +83,9 @@ test("a button that nobody can see is not clicked", async () => {
   await withPlatter(pages, async ({ open }) => {
     const shown = await open(`${SITE}/other`);
     await until(async () => (await clicks(shown.frames()[1])).length > 0, "no click in a frame of another site that is on screen");
-    for (const path of ["/covered", "/glass", "/cut", "/edge", "/below"]) {
+    const behind = await open(`${SITE}/behind`);
+    await until(async () => (await clicks(behind)).length > 0, "no click although the layers are behind the banner");
+    for (const path of ["/covered", "/glass", "/added", "/drawn", "/nested", "/cut", "/edge", "/below"]) {
       const tab = await open(SITE + path);
       const target = path === "/below" ? tab.frames()[1] : tab;
       await tab.waitForTimeout(2_000);

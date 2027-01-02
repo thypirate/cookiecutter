@@ -28,6 +28,7 @@
     value?: unknown;
   };
   type VendorRule = {
+    labels?: string[]; // Reject words that only this vendor uses.
     id: string;
     buttons: string[];
     containers: string[];
@@ -101,6 +102,17 @@
       buttons: [".sp_choice_type_13", ".sp_choice_type_REJECT_ALL", ".sp_choice_type_SE"],
       containers: [".message-container"],
     },
+    {
+      id: "consentmanager",
+      buttons: [".cmpboxbtnno"],
+      containers: ["#cmpbox"],
+    },
+    {
+      id: "ryanair",
+      buttons: ["[data-ref='cookie.no-thanks']"],
+      containers: ["#cookie-popup-with-overlay"],
+      labels: ["no, thanks"],
+    },
   ];
 
   // Unpaired CMP selectors may only use the strict path.
@@ -117,7 +129,6 @@
     ".iubenda-cs-reject-btn", // iubenda
     ".fc-cta-do-not-consent", // Google Funding Choices
     "#tarteaucitronAllDenied2", // tarteaucitron.js
-    ".cmpboxbtnno", // consentmanager.net
     "[data-cc-action='reject']", // cookieconsent v3
   ];
 
@@ -1046,7 +1057,7 @@
     if (!checkControl(el, true)) return false;
     const norm = getLabel(el);
     if (!norm) return false;
-    if (VENDOR_REJECT_LABELS.has(norm) || COOKIE_REJECT_LABEL.test(norm)) return !mayCostMoney(el);
+    if (VENDOR_REJECT_LABELS.has(norm) || vendor.labels?.includes(norm) || COOKIE_REJECT_LABEL.test(norm)) return !mayCostMoney(el);
     if (ACCEPT_VETO.test(norm)) return false;
     return false;
   }
@@ -1170,16 +1181,27 @@
   // cannot see it. If a fixed one may hide the button, leave the button alone.
   function isUnderGlass(el: PageElement): boolean {
     const box = el.getBoundingClientRect();
+    const misses = (left: number, top: number, right: number, bottom: number) =>
+      left >= box.right || right <= box.left || top >= box.bottom || bottom <= box.top;
+    const isPainted = (style: CSSStyleDeclaration) =>
+      Number(/^rgba\(.*, ([\d.]+)\)$/.exec(style.backgroundColor)?.[1] ?? "1") >= 0.5 || style.backgroundImage !== "none";
     for (const root of allRoots(document)) {
       for (const one of root.querySelectorAll("*")) {
+        // A layer that only the style sheet adds, such as body::after.
+        for (const part of ["::before", "::after"]) {
+          const added = getComputedStyle(one, part);
+          if (added.position !== "fixed" || added.pointerEvents !== "none" || added.visibility !== "visible") continue;
+          if (["none", "normal"].includes(added.content) || added.display === "none" || !isPainted(added)) continue;
+          if (Number(added.opacity) < 0.5 || Number(added.zIndex) < 0) continue;
+          const [x, y, width, height] = [added.left, added.top, added.width, added.height].map(parseFloat);
+          // A size that we cannot read may be anywhere.
+          if (!misses(x, y, x + width, y + height)) return true;
+        }
         const style = getComputedStyle(one);
         if (style.pointerEvents !== "none" || style.visibility !== "visible") continue;
         const { left, top, right, bottom } = one.getBoundingClientRect();
-        if (left >= box.right || right <= box.left || top >= box.bottom || bottom <= box.top) continue;
-        const alpha = /^rgba\(.*, ([\d.]+)\)$/.exec(style.backgroundColor)?.[1] ?? "1";
-        const paints = Number(alpha) >= 0.5 || style.backgroundImage !== "none" ||
-          ["img", "video", "canvas", "iframe"].includes(one.localName);
-        if (!paints) continue;
+        if (misses(left, top, right, bottom)) continue;
+        if (!isPainted(style) && !["img", "svg", "video", "canvas", "iframe"].includes(one.localName)) continue;
         let opacity = 1;
         let isFixed = false;
         let isBehind = false;
@@ -1188,8 +1210,12 @@
           if (node.nodeType === 1) {
             const layer = getComputedStyle(node as unknown as Element);
             opacity *= Number(layer.opacity);
-            if (layer.position === "fixed") isFixed = true;
-            if (Number(layer.zIndex) < 0) isBehind = true;
+            // Inside a fixed layer, a negative place is still in front of the page.
+            if (layer.position === "fixed") {
+              isFixed = true;
+              isBehind = false;
+            }
+            if (isFixed && Number(layer.zIndex) < 0) isBehind = true;
           }
           node = parentOf(node);
         }

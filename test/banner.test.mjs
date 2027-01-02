@@ -680,6 +680,16 @@ const VENDORS = [
     buttons: ["#declineButton"],
     containers: [".coi-banner__wrapper"],
   },
+  {
+    name: "consentmanager",
+    buttons: [".cmpboxbtnno"],
+    containers: ["#cmpbox"],
+  },
+  {
+    name: "Ryanair",
+    buttons: ["[data-ref='cookie.no-thanks']"],
+    containers: ["#cookie-popup-with-overlay"],
+  },
 ];
 
 const STRICT_LABELS = [
@@ -807,7 +817,7 @@ test("vendor table: every button/container pair clicks core labels", () => {
       }
     }
   }
-  assert.equal(cases, 128);
+  assert.equal(cases, 144);
   assert.deepEqual(failures, []);
 });
 
@@ -3430,6 +3440,25 @@ test("step 9c this website uses cookies counts like we use cookies", () => {
   const ask = (text) => clicksIn(FIXED, h("h3", {}, "We care about your privacy"), h("p", {}, text), button("Accept all"), button("Reject all"));
   for (const text of ["This website uses cookies that are needed for the site to work properly.", "Our site uses cookies."]) assert.equal(ask(text), 1, text);
   for (const text of ["Anna uses cookies.", "This website needs your answer.", "This website uses cookies. Do you want to cancel the order?"]) assert.equal(ask(text), 0, text);
+});
+
+test("step 11a the banners of DW and Ryanair are rejected, and nothing like them", () => {
+  const ask = (container, text, reject, heading = "Your privacy") =>
+    clicksIn(container, h("h2", {}, heading), h("p", {}, text), button("Accept all"), reject);
+  const dw = { id: "cmpbox" };
+  const ryanair = { id: "cookie-popup-with-overlay" };
+  const no = (label) => button(label, { className: "cmpboxbtnno" });
+  const thanks = (label) => button(label, { attrs: { "data-ref": "cookie.no-thanks" } });
+  const text = "We and our partners use cookies.";
+  assert.equal(ask(dw, text, no("Reject all")), 1);
+  assert.equal(ask(ryanair, text, thanks("No, thanks")), 1);
+  assert.equal(ask(dw, text, no("No, thanks")), 0, "words of another vendor");
+  assert.equal(ask(dw, text, no("Settings")), 0, "settings");
+  assert.equal(ask(dw, text, no("Accept")), 0, "accept");
+  assert.equal(ask(dw, `${text} Read without ads for 5 euros a month.`, no("Reject all")), 0, "a price");
+  assert.equal(ask(ryanair, "Add a bag to your trip?", thanks("No, thanks"), "Your trip"), 0, "an offer");
+  assert.equal(ask(ryanair, text, button("No, thanks")), 0, "another button");
+  assert.equal(ask(FIXED, text, thanks("No, thanks")), 0, "outside the banner");
 });
 
 test("step 12a a label under something else is not clicked until it can be seen", () => {

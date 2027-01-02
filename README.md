@@ -76,9 +76,10 @@ mode, choose "Load unpacked" and select `dist/`.
 Add-on" and select `dist/manifest.json`. Firefox removes it when you close
 Firefox, so you have to load it again. Your saved choices can be lost then.
 
-The Platter is an early 0.4.0 release. In a test on 13 real sites with cookie
-banners in Chrome, it rejected 6, hid 4 after about 8 seconds and left 3 open.
-"Unblock this page" can hide those 3 too. Firefox support is new. Use a separate
+The Platter is an early 0.4.0 release. We tried 13 real sites with cookie banners
+in Chrome, and later tried two of them, DW and Ryanair, again with new rules.
+Together, it rejected 8, hid 3 after about 8 seconds and left 2 open. In the first
+test, "Unblock this page" hid those 2 too. Firefox support is new. Use a separate
 browser profile first.
 
 ## Known limits

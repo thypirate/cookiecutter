@@ -347,7 +347,8 @@ popup using two paths that share one safety check:
    table or a label from `COOKIE_REJECT_LABEL`; accept labels are vetoed. The
    price check in point 3 counts here too.
    Sourcepoint's banner is the page of a frame, so its container is
-   `.message-container`. A listed vendor selector that fails its container or
+   `.message-container`. A vendor can have reject words of its own (`labels`), such
+   as “No, thanks” on Ryanair. They count only in that vendor's container. A listed vendor selector that fails its container or
    label check never falls back to the strict path.
 2. **Strict path** — for unpaired selectors and ordinary controls, require the
    whole visible label to be an allowed English reject label. A whole label
@@ -399,10 +400,11 @@ popup using two paths that share one safety check:
    must also say (`IntersectionObserver`) that 90% of the button is on screen.
    If not, nothing is clicked.
    A layer that lets clicks through (`pointer-events: none`) is looked for
-   separately: if one that is fixed to the screen may hide the button, nothing is
-   clicked. Limits: such a layer that is not
-   fixed to the screen is missed, and a frame cannot see a cover that the page
-   around it lays over the frame.
+   separately. This finds common ones that are fixed to the screen: with a
+   background, a picture or a drawing, also `::before` and `::after`. Then nothing
+   is clicked. It is not a full check: a layer that is not fixed or is made in
+   another way is missed, and one behind the banner can stop a click. A frame
+   cannot see a cover that the page around it lays over the frame.
 4. **Hide fallback** — after 8 seconds of visible time, hide known banner
    containers — the curated CMP list plus the ~7,700 EasyList Cookie List
    selectors from `banner-db.js` — if nothing was clicked. It skips protected
