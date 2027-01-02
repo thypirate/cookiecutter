@@ -59,9 +59,17 @@ test("Unblock this page hides the cover and lets a person scroll up and down onl
     assert.equal(await tab.locator("main").isVisible(), true);
     await tab.bringToFront();
     await tab.mouse.move(300, 300);
-    await tab.mouse.wheel(300, 0);
-    await tab.mouse.wheel(0, 300);
-    await until(() => tab.evaluate(() => scrollY > 0), "the page does not scroll");
+    // A browser can drop a turn of the wheel while it still handles another one, so turn it until the page moves.
+    await until(async () => {
+      await tab.mouse.wheel(0, 300);
+      await tab.waitForTimeout(200);
+      return tab.evaluate(() => scrollY > 0);
+    }, "the page does not scroll");
+    for (let turn = 0; turn < 3; turn++) {
+      await tab.waitForTimeout(300);
+      await tab.mouse.wheel(300, 0);
+    }
+    await tab.waitForTimeout(300);
     assert.equal(await tab.evaluate(() => scrollX), 0);
     assert.deepEqual(await clicks(tab), []);
   });
