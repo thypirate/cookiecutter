@@ -15,6 +15,8 @@ npm ci --ignore-scripts                                     # install once
 npm run build                                               # build dist/
 npm run typecheck                                           # check TypeScript
 npm test                                                    # build, then run all tests
+npm run test:browser                                        # build, then test in a real Chromium
+npx --no-install playwright-core install chromium           # its browser, once; a few hundred MB
 npm run build && node --test test/banner.test.mjs           # build, then run one file
 npm run build && node --test --test-name-pattern="sweep" test/*.mjs
 ./secret-check.sh .                                         # one known false hit
@@ -75,7 +77,7 @@ Manifest V3. There are three separate contexts:
 - Only `src/unblock.ts` may change `overflow`, and only after a click on "Unblock this page". It keeps a layer that could be the page itself: `main` or `article` inside, or too little text outside. In doubt it hides nothing.
 - Cookie names come from websites. Put them in the page with `textContent`, never `innerHTML`.
 - `test/helpers.mjs` must load before any `src` module. It installs the fake `chrome` object.
-- The tests use a fake DOM and a fake cookie jar. They passed while the real extension clicked wrong buttons, so also check banner and cookie changes in a real browser.
+- The tests use a fake DOM and a fake cookie jar. They passed while the real extension clicked wrong buttons, so also run `npm run test:browser` after a banner or cookie change. It uses a new profile and local pages, and cannot reach another site.
 - The value check in `test/privacy.test.mjs` cannot see computed keys, `Object.entries` or a spread. The fake cookies throw when a value is read, so a test must run the code too.
 
 ## Conventions

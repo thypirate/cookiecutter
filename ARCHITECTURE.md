@@ -71,6 +71,14 @@ Manifest V3. Declares:
 - **`browser_specific_settings.gecko`:** kept for later; Firefox is not
   supported yet.
 
+### `browser-test/` — tests in a real browser
+`npm run test:browser` loads `dist/` in a new, throwaway Chromium with Playwright
+(`playwright-core`, for development only; it is not part of the extension). Every
+`.test` address leads to a small server on this computer, and no other site can
+be reached. Each test starts the extension anew and fails if it did not load. The
+popup opens in a window of its own, so the toolbar itself and private windows are
+not tested.
+
 ### `src/browser.ts` — cross-browser shim
 ```js
 const api = globalThis.browser ?? globalThis.chrome;

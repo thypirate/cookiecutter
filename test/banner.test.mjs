@@ -3348,7 +3348,9 @@ test("step 9c a price in words, in six languages, stops every click", () => {
   assert.equal(clicksIn({ className: "cky-consent-container" }, h("p", {}, "We use cookies. Read without ads for 5 euros."), button("Accept all"), button("Reject all")), 0, "ordinary label");
   assert.equal(clicksIn({ className: "cky-consent-container" }, h("p", {}, "We use cookies."), button("Accept all"), button("Reject all")), 1, "ordinary label, no price");
   for (const text of ["We use cookies to measure European traffic.", "We use cookies to show ads and to keep our services free.", "We use cookies. Pode assinalar as opções ou levar a escolha a cabo.",
-    "We use cookies. We and our 842 partners keep your choice for 12 months.", "We use cookies. We ask you again after a year.", "We use cookies. Nuestros 120 socios guardan datos 13 meses."]) {
+    "We use cookies. We and our 842 partners keep your choice for 12 months.", "We use cookies. We ask you again after a year.", "We use cookies. Nuestros 120 socios guardan datos 13 meses.",
+    "We use cookies. Our site works 24 hours a day.", "We use cookies. Read our annual report 2025.", "We use cookies. We update this 3 times weekly.",
+    "We use cookies. Publicamos 5 noticias al día.", "We use cookies. Nous publions 5 articles par jour.", "We use cookies. Visit Costa Rica 5 times."]) {
     assert.equal(clicksIn(FIXED, h("p", {}, text), button("Accept all"), button("Reject all cookies")), 1, text);
   }
 });

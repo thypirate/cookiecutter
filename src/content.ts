@@ -209,17 +209,19 @@
       ].join("|") +
       ")$"
   );
-  // "5 a month", "20 bucks a year", "annual access: 40": a price without a currency sign.
+  // "5 a month", "1.50 weekly", "annual access: 40": a price without a currency sign.
   const PERIOD =
     "(?:day|week|month|year|dia|semana|mes|ano|jour|semaine|mois|an|tag|woche|monat|jahr|giorno|settimana|mese|anno)";
   const EACH = "(?:/|per|an?|each|every|por|ao?|cada|al|par|chaque|pro|im|je|jede[nrs]?|ogni|all['’])";
   const REGULAR =
     "(?:weekly|yearly|annual(?:ly)?|semana(?:l|is|les)|anua(?:l|is|les)|mensais|hebdo\\w*|annuel\\w*|wochentlich\\w*|jahrlich\\w*|settimanal[ei]|annual[ei]|mensili)";
+  const FROM = "(?:from|for|a partir de|desde|por|des|a|ab|fur|da|per)";
   // Here refusing can cost money or start a subscription. Compared without accents.
   const PAID = new RegExp(
-    `\\d ?p?(?: [^\\s\\d.!?]+){0,3} ?${EACH} ?${PERIOD}\\b|\\b${REGULAR}\\b[^.!?\\d]{0,25}\\d|\\d(?: [^\\s\\d.!?]+){0,2} ${REGULAR}\\b|` +
-      "\\bcosta(?:no)?(?: [a-z]+){0,2} \\d|\\b\\d+ ?p\\b|" +
-    "subscri|suscri|subscrev|assinatura|abon[an]|abbona|ad-lite|[€£$¥]|\\b(?:" +
+    // The number stands right before the period, so "24 hours a day" is no price.
+    `\\d ?p? ?${EACH} ?${PERIOD}\\b|(?<!\\d{3})\\d ${REGULAR}\\b|\\b${REGULAR}(?: [a-z]+)?(?: ?:| ${FROM}) ?\\d{1,3}\\b(?!\\d)|` +
+      "\\bcosta(?:no)?(?: (?:solo|soli|appena|da))? \\d|\\b\\d+ ?p\\b|" +
+      "subscri|suscri|subscrev|assinatura|abon[an]|abbona|ad-lite|[€£$¥]|\\b(?:" +
       [
         "eur|euros?|usd|dollars?|gbp|pounds?|cents?|chf|reais|prices?|costs?|fees?|pay|paying|paid|premium|membership",
         "dolar|dolares|libras?|centimos?|centavos?|centimes?|franken|francs",
