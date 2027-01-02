@@ -264,6 +264,8 @@ function scanCss(source) {
 // The only message to a page. The popup may send it once, in exactly this form.
 const PAGE_MESSAGE =
   'browser.tabs.sendMessage(target.tabId, { type, url: target.url }, { frameId: 0 })';
+const BANNER_RESULT_MESSAGE =
+  'browser.tabs.sendMessage(target.tabId, { type: "banner-result" })';
 // The only way to open a page. The popup may do it in one place, in exactly this form.
 const OPEN_PAGE = "browser.tabs.create({ url: address })";
 const TAB_USES = [
@@ -275,13 +277,16 @@ const TAB_USES = [
 function scanPopupJs(source) {
   const opened = source.split(OPEN_PAGE);
   const parts = opened.join("null").split(PAGE_MESSAGE);
-  const findings = scanJs(parts.join("null"));
+  const resultParts = parts.join("null").split(BANNER_RESULT_MESSAGE);
+  const findings = scanJs(resultParts.join("null"));
   if (parts.length > 2) findings.push("second page message");
+  if (resultParts.length > 2) findings.push("second banner result message");
   if (opened.length > 2) findings.push("second way to open a page");
   if (opened.slice(0, -1).some((part) => /[\w$.]$/.test(part))) findings.push("other way to open a page");
   if (parts.slice(0, -1).some((part) => /[\w$.]$/.test(part))) findings.push("other page message");
+  if (resultParts.slice(0, -1).some((part) => /[\w$.]$/.test(part))) findings.push("other banner result message");
   // Every other message goes to our own worker, written out in full.
-  const rest = parts.join("null").split("browser.runtime.sendMessage({").join("null");
+  const rest = resultParts.join("null").split("browser.runtime.sendMessage({").join("null");
   if (/sendMessage/.test(rest)) findings.push("other page message");
   return findings;
 }
@@ -477,6 +482,8 @@ test("step 8d review the popup and the page scripts know only three page message
   assert.deepEqual(typesIn(read("src/popup.js"), /\baskPage\(\s*"([^"]+)"/g), known);
   assert.equal(read("src/popup.js").match(/\baskPage\(/g).length, 4, "one function, three calls");
   assert.equal(read("src/reader.js").match(/\btype\b/g).length, 3, "read once, compared twice");
+  assert.deepEqual(typesIn(read("src/content.js"), /\btype\s*!==\s*"([^"]+)"/g), ["banner-result"]);
+  assert.equal(read("src/content.js").match(/\bruntime\.onMessage\.addListener/g).length, 1);
 });
 
 test("step 9a page text is saved in one place, and only the popup can ask for it", () => {
@@ -512,6 +519,29 @@ test("step 8a the scanner allows one exact page message, in the popup only", () 
   ]) {
     assert.notDeepEqual(scanShipped(rel, source), [], `${rel}: ${source}`);
   }
+});
+
+test("step 11c the scanner allows one exact banner result message", () => {
+  assert.equal(read("src/popup.js").split(BANNER_RESULT_MESSAGE).length, 2, "sent in one place");
+  const allowed = `await ${PAGE_MESSAGE}; await ${BANNER_RESULT_MESSAGE};`;
+  assert.deepEqual(scanShipped("src/popup.js", allowed), []);
+  for (const [rel, source] of [
+    ["src/popup.js", allowed + allowed],
+    ["src/popup.js", allowed + BANNER_RESULT_MESSAGE.replace('"banner-result"', '"other"')],
+    ["src/popup.js", allowed + BANNER_RESULT_MESSAGE.replace("{ type:", "{ type, url: target.url },")],
+    ["src/popup.js", BANNER_RESULT_MESSAGE.replace("target.tabId", "target.id")],
+    ["src/content.js", BANNER_RESULT_MESSAGE],
+    ["src/background.js", BANNER_RESULT_MESSAGE],
+  ]) {
+    assert.notDeepEqual(scanShipped(rel, source), [], `${rel}: ${source}`);
+  }
+  assert.deepEqual(
+    scanShipped(
+      "src/content.js",
+      'api.runtime.onMessage.addListener((message, sender, sendResponse) => sendResponse({ banner: "hidden" }))'
+    ),
+    []
+  );
 });
 
 test("step 8c the scanner allows one exact way to open a page, in the popup only", () => {
@@ -804,6 +834,7 @@ const popupMock = {
 globalThis.chrome = {
   tabs: {
     query: (...args) => popupMock.tabsQuery(...args),
+    sendMessage: async () => undefined,
     onUpdated: { addListener() {} },
   },
   cookies: {
@@ -864,6 +895,7 @@ async function loadPopup(tabsQuery) {
     content: makePopupElement(),
     "site-label": makePopupElement(),
     status: makePopupElement(),
+    "banner-result": makePopupElement(),
     "auto-reject": makePopupElement(),
     "read-page": makePopupElement(),
     "find-pages": makePopupElement(),
@@ -1128,6 +1160,12 @@ function runContentVm({ autoReject, buttons = [], bannerNodes = [] }) {
     },
     console,
     chrome: {
+      extension: { inIncognitoContext: false },
+      runtime: {
+        id: "the-platter-test",
+        getURL: (path) => `chrome-extension://the-platter-test/${path}`,
+        onMessage: { addListener() {} },
+      },
       storage: {
         onChanged: {
           addListener() {},

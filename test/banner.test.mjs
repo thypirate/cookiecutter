@@ -518,6 +518,7 @@ function runContentScript(
     storageGet = null,
     easylistHide = [],
     inFrame = false,
+    incognito = false,
   } = {}
 ) {
   const watchers = new Set();
@@ -551,6 +552,7 @@ function runContentScript(
       },
     },
   };
+  const messageListeners = new Set();
   const context = {
     document: doc,
     Date: {
@@ -596,7 +598,19 @@ function runContentScript(
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     console,
-    chrome: { storage },
+    chrome: {
+      extension: { inIncognitoContext: incognito },
+      runtime: {
+        id: "the-platter-test",
+        getURL: (path) => `chrome-extension://the-platter-test/${path}`,
+        onMessage: {
+          addListener(fn) {
+            messageListeners.add(fn);
+          },
+        },
+      },
+      storage,
+    },
   };
   context.globalThis = context;
   context.window = context;
@@ -623,6 +637,26 @@ function runContentScript(
     activeTimers: () => clock.activeTimers(),
     fireMutation: () => {
       for (const observer of [...activeObservers]) observer.cb();
+    },
+    askBannerResult: (
+      message = { type: "banner-result" },
+      sender = {
+        id: "the-platter-test",
+        url: "chrome-extension://the-platter-test/src/popup.html",
+      }
+    ) => {
+      let reply;
+      let keptOpen = false;
+      for (const listener of [...messageListeners]) {
+        const next = listener(message, sender, (value) => {
+          reply = value;
+        });
+        keptOpen = keptOpen || next === true;
+      }
+      return {
+        keptOpen: () => keptOpen,
+        reply: () => reply,
+      };
     },
   };
 }
@@ -3459,6 +3493,56 @@ test("step 11a the banners of DW and Ryanair are rejected, and nothing like them
   assert.equal(ask(ryanair, "Add a bag to your trip?", thanks("No, thanks"), "Your trip"), 0, "an offer");
   assert.equal(ask(ryanair, text, button("No, thanks")), 0, "another button");
   assert.equal(ask(FIXED, text, thanks("No, thanks")), 0, "outside the banner");
+});
+
+test("step 11c the page reports only the banner outcome in memory", () => {
+  {
+    const { doc, reject } = strictPanel("Reject all");
+    const ctrl = runContentScript(doc);
+    assert.equal(reject.clickCount, 1);
+    const asked = ctrl.askBannerResult();
+    assert.equal(asked.reply().banner, "rejected");
+    assert.deepEqual(Object.keys(asked.reply()), ["banner"]);
+    assert.equal(asked.keptOpen(), false);
+  }
+  {
+    const banner = h(
+      "div",
+      { id: "onetrust-consent-sdk", style: { position: "fixed" } },
+      h("p", {}, "We use cookies."),
+      button("Accept all")
+    );
+    const ctrl = runContentScript(makeDocument({ bodyChildren: [banner] }));
+    ctrl.advance(8000);
+    assert.equal(isDisplayNone(banner), true);
+    const asked = ctrl.askBannerResult();
+    assert.equal(asked.keptOpen(), true);
+    assert.equal(asked.reply(), undefined);
+    ctrl.advance(149);
+    assert.equal(asked.reply(), undefined);
+    ctrl.advance(1);
+    assert.equal(asked.reply().banner, "hidden");
+  }
+  for (const options of [{ autoReject: false }, {}]) {
+    const ctrl = runContentScript(makeDocument(), options);
+    if (options.autoReject === undefined) ctrl.advance(8000);
+    const asked = ctrl.askBannerResult();
+    assert.equal(asked.reply(), undefined);
+    assert.equal(asked.keptOpen(), false);
+  }
+  const { doc } = strictPanel("Reject all");
+  const wrong = [
+    [{ id: "other", url: "chrome-extension://the-platter-test/src/popup.html" }],
+    [{ id: "the-platter-test", url: "https://example.com/popup.html" }],
+  ];
+  for (const [sender] of wrong) {
+    const asked = runContentScript(doc).askBannerResult(undefined, sender);
+    assert.equal(asked.reply(), undefined, JSON.stringify(sender));
+  }
+  const other = runContentScript(strictPanel("Reject all").doc).askBannerResult({ type: "unblock" });
+  assert.equal(other.reply(), undefined);
+  const privatePage = runContentScript(strictPanel("Reject all").doc, { incognito: true });
+  assert.equal(privatePage.askBannerResult().reply(), undefined);
 });
 
 test("step 12a a label under something else is not clicked until it can be seen", () => {

@@ -21,13 +21,19 @@ test("Firefox: a clear banner is rejected, also on an old page without a doctype
     "/glass": page(`${banner()}<div style="position:fixed;inset:0;z-index:9;background:#fff;pointer-events:none">Something else</div>`),
     "/below": page(`<div style="height:4200px"></div><iframe src="/new" style="width:650px;height:400px"></iframe>`),
   };
-  await withFirefox(pages, async ({ open, evaluate }) => {
+  await withFirefox(pages, async ({ open, evaluate, popup }) => {
     const title = (context) => evaluate(context, () => document.title);
     for (const address of Object.keys(pages)) {
       const context = await open("news.test", address);
       const clear = ["/new", "/old"].includes(address);
       if (clear) await until(async () => (await title(context)) !== "open", `${address} was not answered`);
       else await sleep(3_000);
+      if (address === "/new") {
+        const result = await popup(`
+          await until(() => document.querySelector("#banner-result").textContent);
+          return document.querySelector("#banner-result").textContent;`);
+        assert.equal(result, "Since this page loaded, we pressed the reject button of a cookie banner.");
+      }
       if (address === "/new") await sleep(6_000); // No second click until the extension stops.
       assert.equal(await title(context), clear ? "open rejected" : "open", address);
     }

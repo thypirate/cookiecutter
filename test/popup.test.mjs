@@ -209,6 +209,7 @@ async function loadPopup({
   if (stores !== undefined) {
     mock.getAllCookieStoresImpl = async () => stores;
   }
+  globalThis.chrome.tabs.sendMessage = async () => undefined;
   mock.sendMessageImpl = (msg) => {
     if (msg.type === "choose") return sendToWorker(msg);
     return { removed: 0, kept: 0, failed: 0 };
@@ -222,6 +223,7 @@ async function loadPopup({
     content: makeNode("main"),
     "site-label": siteLabel,
     status: makeNode("span"),
+    "banner-result": makeNode("p"),
     "auto-reject": Object.assign(makeNode("input"), {
       checked: false,
       disabled: true,
@@ -243,6 +245,7 @@ async function loadPopup({
   elements.header._root = true;
   elements.content._root = true;
   elements.status._root = true;
+  elements["banner-result"]._root = true;
   elements["auto-reject"]._root = true;
   globalThis.document = {
     getElementById: (id) => elements[id] ?? null,
@@ -3238,6 +3241,48 @@ test("step 6c Unblock sends one exact message and says what happened", async () 
   }
   const closed = await loadPopup({ tab: "chrome://settings" });
   assert.equal(closed.unblock.disabled, true);
+});
+
+test("step 11c the popup asks every frame once and shows only an exact banner result", async () => {
+  const rejected =
+    "Since this page loaded, we pressed the reject button of a cookie banner.";
+  const hidden =
+    "Since this page loaded, we hid something that looked like a cookie banner. We pressed no button in it.";
+  for (const [reply, text] of [
+    [{ banner: "rejected" }, rejected],
+    [{ banner: "hidden" }, hidden],
+    [undefined, ""],
+    [{ banner: "unknown" }, ""],
+    [{ banner: "rejected", extra: true }, ""],
+    [new Error("no response"), ""],
+  ]) {
+    const sent = [];
+    const elements = await loadPopup({
+      setup: async () => {
+        globalThis.chrome.tabs.sendMessage = async (...args) => {
+          sent.push(args);
+          if (reply instanceof Error) throw reply;
+          return reply;
+        };
+      },
+    });
+    assert.deepEqual(sent, [[1, { type: "banner-result" }]]);
+    assert.equal(elements["banner-result"].textContent, text);
+  }
+
+  let answer;
+  const pending = new Promise((resolve) => {
+    answer = resolve;
+  });
+  const elements = await loadPopup({
+    setup: async () => {
+      globalThis.chrome.tabs.sendMessage = () => pending;
+    },
+  });
+  mock.tabUpdated(1, { status: "loading" });
+  answer({ banner: "rejected" });
+  await settle();
+  assert.equal(elements["banner-result"].textContent, "");
 });
 
 const ABOUT = "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. “Not clear” means that the rules found no simple answer; it is not a warning. Open a topic to read the sentences. Explaining a page saves and sends nothing.";

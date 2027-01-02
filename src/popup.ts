@@ -47,6 +47,7 @@ const $content = document.getElementById("content") as HTMLElement;
 const $site = document.getElementById("site-label") as HTMLElement;
 const $status = document.getElementById("status") as HTMLElement;
 const $autoReject = document.getElementById("auto-reject") as HTMLInputElement;
+const $bannerResult = document.getElementById("banner-result") as HTMLParagraphElement;
 const $readPage = document.getElementById("read-page") as HTMLButtonElement;
 const $findPages = document.getElementById("find-pages") as HTMLButtonElement;
 const $unblock = document.getElementById("unblock") as HTMLButtonElement;
@@ -56,6 +57,10 @@ const $saved = document.getElementById("saved") as HTMLElement;
 
 const SITE_NOTE_TEXT =
   "Your choice also covers cookies this site shares with related addresses. The last choice wins.";
+const BANNER_REJECTED_TEXT =
+  "Since this page loaded, we pressed the reject button of a cookie banner.";
+const BANNER_HIDDEN_TEXT =
+  "Since this page loaded, we hid something that looked like a cookie banner. We pressed no button in it.";
 
 let savedAutoReject = true;
 let autoRejectKnown = false;
@@ -387,6 +392,7 @@ async function sendChoose(
 
 function showHint(text: string): void {
   shownPage = null;
+  $bannerResult.textContent = "";
   $reading.replaceChildren();
   $content.replaceChildren(makeElement("p", "hint", text));
   $site.textContent = "—";
@@ -1046,8 +1052,33 @@ browser.tabs.onUpdated.addListener((tabId, info) => {
   if (!shownPage || tabId !== shownPage.tabId) return;
   if (info.status !== "loading" && info.url === undefined) return;
   pageVersion++;
+  $bannerResult.textContent = "";
   if ($reading.querySelector("p")) sayReading(PAGE_CHANGED_SAVE_TEXT);
 });
+
+async function showBannerResult(): Promise<void> {
+  const version = pageVersion;
+  if (!shownPage) return;
+  const target = { tabId: shownPage.tabId, url: shownUrl };
+  let reply: unknown;
+  try {
+    reply = await browser.tabs.sendMessage(target.tabId, { type: "banner-result" });
+  } catch {
+    return;
+  }
+  const fields = ownFields(reply);
+  if (Object.keys(fields).length !== 1) return;
+  const text =
+    fields.banner === "rejected"
+      ? BANNER_REJECTED_TEXT
+      : fields.banner === "hidden"
+        ? BANNER_HIDDEN_TEXT
+        : null;
+  if (!text) return;
+  const after = await openTab();
+  if (!after || version !== pageVersion) return;
+  $bannerResult.textContent = text;
+}
 
 // Asks the open page once and shows the answer, if it is still the same page.
 async function askPage<Reply>(
@@ -1151,6 +1182,7 @@ async function start(): Promise<void> {
   actionBusy = true;
   try {
     await refresh();
+    void showBannerResult();
   } finally {
     actionBusy = false;
     lockControls(false);

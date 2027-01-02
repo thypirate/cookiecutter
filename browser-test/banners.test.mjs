@@ -20,6 +20,60 @@ test("a clear cookie banner is rejected, also in a frame and in a shadow root", 
   });
 });
 
+test("the popup says when a banner was rejected or hidden, also in a frame", async () => {
+  const rejected =
+    "Since this page loaded, we pressed the reject button of a cookie banner.";
+  const hidden =
+    "Since this page loaded, we hid something that looked like a cookie banner. We pressed no button in it.";
+  const clear = page(banner(WE_USE, "Accept all", "Reject all cookies"));
+  const known = page(`<div id="onetrust-consent-sdk" style="${FIXED}"><p>${WE_USE}</p>${buttons("Accept all")}</div>`);
+  await withPlatter({
+    "/reject": clear,
+    "/hidden": known,
+    "/message": page(`<div id="sp_message_container_1" style="${FIXED}"><iframe title="SP Consent Message" src="/asks" style="width:600px;height:200px"></iframe></div>`),
+    "/asks": page(`<p>${WE_USE}</p>${buttons("Accept all")}`),
+    "/frame": page(`<iframe src="/reject" style="position:fixed;top:0;left:0;width:600px;height:400px"></iframe>`),
+  }, async ({ open, popup }) => {
+    for (const [path, text, wait] of [
+      ["/reject", rejected, 5_000],
+      ["/hidden", hidden, 9_000],
+      ["/message", hidden, 9_000],
+      ["/frame", rejected, 5_000],
+    ]) {
+      const tab = await open(SITE + path);
+      const target = path === "/frame" ? tab.frames()[1] : tab;
+      if (text === hidden) {
+        await target.locator("#onetrust-consent-sdk, #sp_message_container_1").waitFor({ state: "hidden", timeout: wait });
+      } else {
+        await until(async () => (await clicks(target)).length > 0, `${path}: no click`, wait);
+      }
+      const view = await popup();
+      await view.locator("#banner-result").getByText(text, { exact: true }).waitFor();
+      assert.equal(await view.locator("#banner-result").textContent(), text);
+      await view.close();
+    }
+    // A site can change its address without loading a page. The text must stay true.
+    const tab = await open(`${SITE}/reject`);
+    await until(async () => (await clicks(tab)).length > 0, "no click");
+    await tab.evaluate(() => history.pushState({}, "", "/next"));
+    const view = await popup();
+    await view.locator("#banner-result").getByText(rejected, { exact: true }).waitFor();
+  });
+});
+
+test("the popup stays silent about leftovers of a banner that nobody could see", async () => {
+  const part = (name, style) => `<div ${name}><div style="${FIXED};${style}"><p>${WE_USE}</p>${buttons("Accept all")}</div></div>`;
+  const leftovers = part('id="onetrust-consent-sdk"', "display:none") + part('id="CybotCookiebotDialog"', "bottom:auto;top:-900px") +
+    part('class="cky-consent-container"', "opacity:0") + '<div id="didomi-host"></div>';
+  await withPlatter({ "/": page(leftovers) }, async ({ open, popup }) => {
+    const tab = await open(`${SITE}/`);
+    await tab.locator("#didomi-host[style*=none]").waitFor({ state: "attached", timeout: 10_000 });
+    const view = await popup();
+    await view.waitForTimeout(1_000);
+    assert.equal(await view.locator("#banner-result").textContent(), "");
+  });
+});
+
 test("other dialogs and banners with a price are left alone", async () => {
   const dialog = (text, ...labels) => `<div role="dialog" style="${FIXED}"><p>${text}</p>${buttons(...labels)}</div>`;
   const pages = {

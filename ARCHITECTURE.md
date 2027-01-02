@@ -433,7 +433,25 @@ It listens to `storage.onChanged` before the first promise read of `autoReject`
 (a missing value means on, a failed read does nothing), and turning the switch
 off stops all clicking, hiding, timers, observers and listeners at once.
 Toggling it on needs a page reload. It clicks at most once per document and
-never hides after a click. Toggle lives in the popup.
+never hides after a click. Each frame keeps only whether it rejected or hid a
+banner. When the popup opens, it asks every frame once for `banner-result`.
+Only this extension's popup in a normal window gets an answer, and the answer
+has one field: `banner`, either `"rejected"` or `"hidden"`. A hidden result is
+delayed for 150 ms so a reject from another frame can win. Nothing is said
+when no frame knows an outcome, and no address, label, page text or cookie is
+included. Many sites keep an invisible banner after it was answered, so a hidden
+element counts only when it has text about cookies and visible text, or a visible
+frame with a consent name. This is a guess. It can count a short notice about
+cookies, and a frame cannot see that the outer page made it invisible. So the
+popup only says "something that looked like a cookie banner".
+
+A frame keeps its result until it is loaded again. Some sites change their
+address without loading a page, so the popup says "since this page loaded". A
+site that reloads or removes the frame also removes the result.
+
+The popup writes the one matching result into `<p id="banner-result">` with
+`textContent`. It clears it if the address changes or there is no exact answer.
+Toggle lives in the popup.
 
 ### `src/reader.ts` — read a page on request
 The manifest loads this plain content script in the top frame only. It answers

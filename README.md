@@ -14,7 +14,9 @@ calls.
   cookies that you refused.
 - Rejects cookie banners when it finds a clear reject button. Otherwise, it may
   hide a known banner after 8 visible seconds. Hiding does not answer it. You
-  can turn this off.
+  can turn this off. The popup can tell you that it pressed a reject button or
+  hid something that looked like a cookie banner. If it says nothing, there may
+  still be a banner.
 - Warns before you refuse a category. Confirming it allows deletion of current
   and future name guesses or unknown cookies in that category. Domain guesses
   stay.

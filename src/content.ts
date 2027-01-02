@@ -42,6 +42,7 @@
     vendorIds: Set<string>;
     strict: boolean;
   };
+  type BannerOutcome = "rejected" | "hidden";
   const api = globalThis.browser ?? globalThis.chrome;
 
   // Each vendor's own reject buttons and the container they belong in.
@@ -1257,6 +1258,7 @@
   }
 
   let clickedOnce = false;
+  let outcome: BannerOutcome | null = null;
 
   function clickReject(): boolean {
     if (clickedOnce) return false;
@@ -1273,6 +1275,7 @@
     if (!isLabelSeen(el) || isUnderGlass(el) || !isOnScreen(el)) return false;
     clickedOnce = true;
     el.click();
+    outcome = "rejected";
     return true;
   }
 
@@ -1468,6 +1471,17 @@
     return false;
   }
 
+  // Sites keep an empty or invisible banner after it was answered. Only text
+  // about cookies, or a consent frame, that was on screen counts as one that we hid.
+  function isShownBanner(el: PageElement): boolean {
+    if (subtreeMatches(el, (part) => tagOf(part) === "iframe" && CONSENT_NAME.test(attr(part, "title") || "") && isVisibleInTree(part, true))) return true;
+    return COOKIE_WORD.test(shownText(el)) && subtreeMatches(el, (part) =>
+      shownChildrenOf(part).some((node) => node.nodeType === 3 && Boolean((node.textContent || "").trim())) &&
+      isVisibleInTree(part, true)
+    );
+  }
+
+  // Hides them and says if one of them could be seen.
   function hideKnownBanners(): boolean {
     if (clickedOnce) return false;
     let hid = false;
@@ -1484,8 +1498,8 @@
           if (!isElement(el) || seen.has(el)) continue;
           seen.add(el);
           if (!el.style || shouldSkipHide(el)) continue;
+          if (!hid) hid = isShownBanner(el);
           el.style.setProperty("display", "none", "important");
-          hid = true;
         }
       }
     }
@@ -1568,7 +1582,7 @@
     }
     if (!clickedOnce) {
       if (!clickReject() && !clickedOnce) {
-        hideKnownBanners();
+        if (hideKnownBanners()) outcome = "hidden";
       }
     }
     stopSession();
@@ -1638,6 +1652,26 @@
     document.addEventListener("visibilitychange", visibilityListener);
     startVisibleWork();
   }
+
+  function isOurPopup(sender: chrome.runtime.MessageSender): boolean {
+    if (sender.id !== api.runtime.id || typeof sender.url !== "string") return false;
+    return sender.url.split(/[?#]/)[0] === api.runtime.getURL("src/popup.html");
+  }
+
+  api.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
+    if (!isOurPopup(sender) || api.extension.inIncognitoContext !== false) return;
+    if (!message || typeof message !== "object") return;
+    const type = "type" in message ? message.type : undefined;
+    if (type !== "banner-result" || !outcome) return;
+    if (outcome === "rejected") {
+      sendResponse({ banner: "rejected" });
+      return;
+    }
+    setTimeout(() => {
+      if (outcome) sendResponse({ banner: outcome });
+    }, 150);
+    return true;
+  });
 
   function readInitialSetting() {
     let pending;
