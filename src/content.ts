@@ -383,7 +383,8 @@
         ? el.getBoundingClientRect()
         : rects[0];
     if (!bounds || !(bounds.width > 0) || !(bounds.height > 0)) return false;
-    const docEl = document.documentElement;
+    // On an old page without a doctype, Firefox gives the window's size on the body.
+    const docEl = document.compatMode === "BackCompat" && document.body ? document.body : document.documentElement;
     const width = docEl && docEl.clientWidth;
     const height = docEl && docEl.clientHeight;
     if (
@@ -1131,6 +1132,104 @@
     }
   }
 
+  function elementAt(x: number, y: number): Element | null {
+    let found = document.elementFromPoint(x, y);
+    while (found?.shadowRoot) {
+      const inner: Element | null = found.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === found) break;
+      found = inner;
+    }
+    return found;
+  }
+
+  // Can a person read the label now? Nothing may lie over it or cut it off.
+  function isLabelSeen(el: PageElement): boolean {
+    const boxes: DOMRect[] = [];
+    const visit = (node: Node): void => {
+      const isText = node.nodeType === 3 && Boolean((node.textContent || "").trim());
+      if (isText || tagOf(el) === "input") {
+        const range = document.createRange();
+        if (isText) range.selectNodeContents(node);
+        else range.selectNode(node);
+        boxes.push(...range.getClientRects());
+        return;
+      }
+      for (const child of node.childNodes) visit(child);
+    };
+    visit(el);
+    return boxes.length > 0 && boxes.every(({ left, top, width, height }) =>
+      [0.1, 0.5, 0.9].every((across) => [0.25, 0.75].every((down) => {
+        let node: DomNode | null = elementAt(left + width * across, top + height * down);
+        while (node && node !== el) node = parentOf(node);
+        return node === el;
+      }))
+    );
+  }
+
+  // A layer with "pointer-events: none" lets a click through, so the test above
+  // cannot see it. If a fixed one may hide the button, leave the button alone.
+  function isUnderGlass(el: PageElement): boolean {
+    const box = el.getBoundingClientRect();
+    for (const root of allRoots(document)) {
+      for (const one of root.querySelectorAll("*")) {
+        const style = getComputedStyle(one);
+        if (style.pointerEvents !== "none" || style.visibility !== "visible") continue;
+        const { left, top, right, bottom } = one.getBoundingClientRect();
+        if (left >= box.right || right <= box.left || top >= box.bottom || bottom <= box.top) continue;
+        const alpha = /^rgba\(.*, ([\d.]+)\)$/.exec(style.backgroundColor)?.[1] ?? "1";
+        const paints = Number(alpha) >= 0.5 || style.backgroundImage !== "none" ||
+          ["img", "video", "canvas", "iframe"].includes(one.localName);
+        if (!paints) continue;
+        let opacity = 1;
+        let isFixed = false;
+        let isBehind = false;
+        let node: DomNode | null = one as unknown as DomNode;
+        while (node && node !== el) {
+          if (node.nodeType === 1) {
+            const layer = getComputedStyle(node as unknown as Element);
+            opacity *= Number(layer.opacity);
+            if (layer.position === "fixed") isFixed = true;
+            if (Number(layer.zIndex) < 0) isBehind = true;
+          }
+          node = parentOf(node);
+        }
+        if (!node && isFixed && !isBehind && opacity >= 0.5 && !isInside(el, one)) return true;
+      }
+    }
+    return false;
+  }
+
+  function isInside(el: PageElement, outer: Element): boolean {
+    let node: DomNode | null = el;
+    while (node && node !== (outer as unknown as DomNode)) node = parentOf(node);
+    return Boolean(node);
+  }
+
+  const MOSTLY = 0.9;
+  let watched: { el: PageElement; seen: boolean; watcher: IntersectionObserver } | null = null;
+
+  function stopWatching(): void {
+    watched?.watcher.disconnect();
+    watched = null;
+  }
+
+  // A frame does not know where it lies in the page. The browser does, and it
+  // answers a moment later: then we look again.
+  function isOnScreen(el: PageElement): boolean {
+    if (window.top === window) return true;
+    if (watched?.el === el) return watched.seen;
+    stopWatching();
+    const watcher = new IntersectionObserver((entries) => {
+      const last = entries[entries.length - 1];
+      if (watched?.el !== el || !last) return;
+      watched.seen = last.intersectionRatio >= MOSTLY;
+      if (watched.seen) visibleAttempt();
+    }, { threshold: MOSTLY });
+    watched = { el, seen: false, watcher };
+    watcher.observe(el);
+    return false;
+  }
+
   let clickedOnce = false;
 
   function clickReject(): boolean {
@@ -1145,6 +1244,7 @@
     // An SVG link has no click(). Leave it, so its banner can still be hidden.
     const el = target.el;
     if (typeof el.click !== "function") return false;
+    if (!isLabelSeen(el) || isUnderGlass(el) || !isOnScreen(el)) return false;
     clickedOnce = true;
     el.click();
     return true;
@@ -1428,6 +1528,7 @@
   function stopSession() {
     if (sessionEnded) return;
     sessionEnded = true;
+    stopWatching();
     pauseVisible();
     removeStorageListener();
     removeVisibilityListener();

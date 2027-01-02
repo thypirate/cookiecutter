@@ -16,6 +16,7 @@ npm run build                                               # build dist/
 npm run typecheck                                           # check TypeScript
 npm test                                                    # build, then run all tests
 npm run test:browser                                        # build, then test in a real Chromium
+npm run test:firefox                                        # build, then test in the Firefox on this Mac
 npx --no-install playwright-core install chromium           # its browser, once; a few hundred MB
 npm run build && node --test test/banner.test.mjs           # build, then run one file
 npm run build && node --test --test-name-pattern="sweep" test/*.mjs

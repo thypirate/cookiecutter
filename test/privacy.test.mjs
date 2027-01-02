@@ -420,10 +420,15 @@ test("manifest has no unexpected entries or origins", () => {
     "permissions",
     "version",
   ]);
-  assert.deepEqual(Object.keys(manifest.background).sort(), [
-    "service_worker",
-    "type",
-  ]);
+  // Chrome starts the service worker and Firefox the script. Both are the same file.
+  assert.deepEqual(manifest.background, {
+    service_worker: "src/background.js",
+    scripts: ["src/background.js"],
+    type: "module",
+  });
+  assert.deepEqual(manifest.browser_specific_settings, {
+    gecko: { id: "the-platter@ricardo.dev", strict_min_version: "162.0", data_collection_permissions: { required: ["none"] } },
+  });
   assert.deepEqual(Object.keys(manifest.action).sort(), [
     "default_popup",
     "default_title",
@@ -928,6 +933,7 @@ function runContentVm({ autoReject, buttons = [], bannerNodes = [] }) {
   const clicked = [];
   const hidden = [];
   let mutationCb = null;
+  let measured = null;
   let intervalCb = null;
   let timeoutCb = null;
   let observerDisconnected = false;
@@ -1039,6 +1045,7 @@ function runContentVm({ autoReject, buttons = [], bannerNodes = [] }) {
 
   function addButton(label) {
     const button = makeElement(label, true);
+    append(button, new TextNode(label));
     append(panel, button);
     allButtons.push(button);
     return button;
@@ -1083,10 +1090,14 @@ function runContentVm({ autoReject, buttons = [], bannerNodes = [] }) {
       return makeElement("created", true);
     },
     write: sinkError("document.write"),
+    // Nothing covers a label in this page: each point shows what was measured.
     createRange: () => ({
-      selectNodeContents() {},
-      getClientRects: () => [{ top: 10, left: 10, right: 20, bottom: 20 }],
+      selectNodeContents(node) {
+        measured = node.parentNode;
+      },
+      getClientRects: () => [{ top: 10, left: 10, right: 20, bottom: 20, width: 10, height: 10 }],
     }),
+    elementFromPoint: () => measured,
   };
   const context = {
     document: doc,

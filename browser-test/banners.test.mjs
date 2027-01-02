@@ -9,7 +9,7 @@ test("a clear cookie banner is rejected, also in a frame and in a shadow root", 
   await withPlatter({
     "/plain": page(banner(WE_USE, "Accept all", "Reject all cookies")),
     "/shadow": page(shadow),
-    "/frame": page(`<iframe src="/plain" style="width:600px;height:400px"></iframe>`),
+    "/frame": page(`<iframe src="/plain" style="position:fixed;top:0;left:0;width:600px;height:400px"></iframe>`),
   }, async ({ open }) => {
     for (const path of ["/plain", "/shadow", "/frame"]) {
       const tab = await open(SITE + path);
@@ -62,5 +62,31 @@ test("nothing is clicked while auto-reject is off", async () => {
     await tab.reload();
     await until(async () => (await clicks(tab)).length > 0, "no click after it was switched on");
     assert.deepEqual(await clicks(tab), ["Reject all cookies"]);
+  });
+});
+
+test("a button that nobody can see is not clicked", async () => {
+  const clear = banner(WE_USE, "Accept all", "Reject all cookies");
+  const pages = {
+    "/plain": page(clear),
+    "/covered": page(`${clear}<div style="position:fixed;inset:0;z-index:9;background:#fff">Something else</div>`),
+    "/glass": page(`${clear}<div style="position:fixed;inset:0;z-index:9;background:#fff;pointer-events:none">Something else</div>`),
+    "/cut": page(clear.replace("<button type=\"button\">Reject", "<button type=\"button\" style=\"position:relative;top:0\">Reject").replace(/(<button[^>]*>Reject all cookies<\/button>)/, `<div style="height:1px;overflow:hidden">$1</div>`)),
+    "/edge": page(clear.replace("bottom:0", "bottom:auto;top:calc(100vh - 1px)").replace(`<p>${WE_USE}</p>`, `<p style="float:right;margin:0">${WE_USE}</p>`)),
+    "/below": page(`<div style="height:4200px"></div><iframe src="http://other.test/plain" style="width:650px;height:400px"></iframe>`),
+    "/other": page(`<iframe src="http://other.test/plain" style="position:fixed;top:0;left:0;width:650px;height:400px"></iframe>`),
+  };
+  await withPlatter(pages, async ({ open }) => {
+    const shown = await open(`${SITE}/other`);
+    await until(async () => (await clicks(shown.frames()[1])).length > 0, "no click in a frame of another site that is on screen");
+    for (const path of ["/covered", "/glass", "/cut", "/edge", "/below"]) {
+      const tab = await open(SITE + path);
+      const target = path === "/below" ? tab.frames()[1] : tab;
+      await tab.waitForTimeout(2_000);
+      assert.deepEqual(await clicks(target), [], path);
+      if (path !== "/below") continue;
+      await tab.evaluate(() => document.querySelector("iframe").scrollIntoView());
+      await until(async () => (await clicks(target)).length > 0, "no click after scrolling to the frame");
+    }
   });
 });

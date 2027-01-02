@@ -236,8 +236,18 @@ class FakeDocument extends FakeNode {
     let node;
     return {
       selectNodeContents: (next) => { node = next; },
-      getClientRects: () => [{ ...node.parentNode.rect, ...node.parentNode.textRect }],
+      selectNode: (next) => { node = next; },
+      getClientRects: () => {
+        const el = node.nodeType === 3 ? node.parentNode : node;
+        this.measured = el;
+        return [{ ...el.rect, ...el.textRect }];
+      },
     };
+  }
+  // All boxes of this model lie in one place. What was measured last is on top,
+  // unless a test puts a cover over it. The browser tests use real places.
+  elementFromPoint() {
+    return this.cover ?? this.measured ?? null;
   }
   addEventListener(type, fn) {
     if (!this._eventListeners.has(type)) {
@@ -507,8 +517,10 @@ function runContentScript(
     clock = createFakeClock(),
     storageGet = null,
     easylistHide = [],
+    inFrame = false,
   } = {}
 ) {
+  const watchers = new Set();
   const activeObservers = new Set();
   const storageListeners = new Set();
   const local = {
@@ -567,6 +579,18 @@ function runContentScript(
         activeObservers.delete(this);
       }
     },
+    IntersectionObserver: class {
+      constructor(cb) {
+        this.cb = cb;
+      }
+      observe(el) {
+        this.el = el;
+        watchers.add(this);
+      }
+      disconnect() {
+        watchers.delete(this);
+      }
+    },
     setInterval: clock.setInterval,
     clearInterval: clock.clearInterval,
     setTimeout: clock.setTimeout,
@@ -576,6 +600,7 @@ function runContentScript(
   };
   context.globalThis = context;
   context.window = context;
+  context.top = inFrame ? {} : context;
   context.__CG_EASYLIST_HIDE = easylistHide;
   vm.createContext(context);
   vm.runInContext(SRC, context);
@@ -591,6 +616,10 @@ function runContentScript(
     storageListenerCount: () => storageListeners.size,
     visibilityListenerCount: () => doc.listenerCount("visibilitychange"),
     observerCount: () => activeObservers.size,
+    watcherCount: () => watchers.size,
+    showInFrame: (intersectionRatio) => {
+      for (const watcher of [...watchers]) watcher.cb([{ target: watcher.el, intersectionRatio }]);
+    },
     activeTimers: () => clock.activeTimers(),
     fireMutation: () => {
       for (const observer of [...activeObservers]) observer.cb();
@@ -3401,4 +3430,36 @@ test("step 9c this website uses cookies counts like we use cookies", () => {
   const ask = (text) => clicksIn(FIXED, h("h3", {}, "We care about your privacy"), h("p", {}, text), button("Accept all"), button("Reject all"));
   for (const text of ["This website uses cookies that are needed for the site to work properly.", "Our site uses cookies."]) assert.equal(ask(text), 1, text);
   for (const text of ["Anna uses cookies.", "This website needs your answer.", "This website uses cookies. Do you want to cancel the order?"]) assert.equal(ask(text), 0, text);
+});
+
+test("step 12a a label under something else is not clicked until it can be seen", () => {
+  const { doc, reject } = strictPanel("Reject all");
+  doc.cover = h("div", {}, "Something else");
+  const run = runContentScript(doc);
+  run.advance(3_000);
+  assert.equal(totalClicks(doc), 0);
+  doc.cover = null;
+  run.advance(500);
+  assert.equal(reject.clickCount, 1);
+  const never = strictPanel("Reject all").doc;
+  never.cover = h("div", {}, "Something else");
+  runContentScript(never).advance(20_000);
+  assert.equal(totalClicks(never), 0);
+});
+
+test("step 12a in a frame the browser must say that the button is on screen", () => {
+  const { doc, reject } = strictPanel("Reject all");
+  const run = runContentScript(doc, { inFrame: true });
+  run.advance(1_000);
+  run.showInFrame(0.5);
+  run.advance(1_000);
+  assert.equal(totalClicks(doc), 0);
+  run.showInFrame(1);
+  assert.equal(reject.clickCount, 1);
+  assert.equal(run.watcherCount(), 0);
+  const never = strictPanel("Reject all").doc;
+  const late = runContentScript(never, { inFrame: true });
+  late.advance(20_000);
+  assert.equal(totalClicks(never), 0);
+  assert.equal(late.watcherCount(), 0);
 });

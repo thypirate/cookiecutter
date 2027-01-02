@@ -68,8 +68,10 @@ Manifest V3. Declares:
   scripts, styles and images, and blocks connections and form submissions.
 - **`minimum_chrome_version`:** `"130"`, because older versions do not report
   `hasCrossSiteAncestor` on partitioned cookies.
-- **`browser_specific_settings.gecko`:** kept for later; Firefox is not
-  supported yet.
+- **Firefox:** it has no extension service worker, so it starts the same file
+  through `background.scripts`. Chrome ignores that entry. `strict_min_version` is
+  `162.0`, the only version that was tested. `data_collection_permissions` says
+  that nothing is collected.
 
 ### `browser-test/` — tests in a real browser
 `npm run test:browser` loads `dist/` in a new, throwaway Chromium with Playwright
@@ -79,7 +81,15 @@ be reached. Each test starts the extension anew and fails if it did not load. Th
 popup opens in a window of its own, so the toolbar itself and private windows are
 not tested.
 
-`.github/workflows/test.yml` runs all tests on GitHub after a push and for a pull
+### `firefox-test/` — tests in a real Firefox
+`npm run test:firefox` loads `dist/` in a new, throwaway profile of the Firefox on
+this computer (set `FIREFOX` to use another path). It needs no package: Node talks
+to Firefox's own remote control (WebDriver BiDi). It presses buttons in the real
+toolbar popup. Firefox may only reach this computer: a closed proxy without a way
+around it blocks the rest, and each test fails if a connection to another computer
+was seen. Private windows and a restart are not tested.
+
+`.github/workflows/test.yml` runs the other tests on GitHub after a push and for a pull
 request. It can only read the code, has no secrets and uploads nothing.
 
 ### `src/browser.ts` — cross-browser shim
@@ -384,6 +394,15 @@ popup using two paths that share one safety check:
    ignored). It also knows prices without a currency sign, such as “5 a month”. The list
    cannot be complete. An element without a `click()` method, such
    as an SVG link, is left alone, so its banner can still be hidden.
+   Just before the click, six points of every line of the label must show the
+   button itself, so nothing covers it or cuts it off. In a frame, the browser
+   must also say (`IntersectionObserver`) that 90% of the button is on screen.
+   If not, nothing is clicked.
+   A layer that lets clicks through (`pointer-events: none`) is looked for
+   separately: if one that is fixed to the screen may hide the button, nothing is
+   clicked. Limits: such a layer that is not
+   fixed to the screen is missed, and a frame cannot see a cover that the page
+   around it lays over the frame.
 4. **Hide fallback** — after 8 seconds of visible time, hide known banner
    containers — the curated CMP list plus the ~7,700 EasyList Cookie List
    selectors from `banner-db.js` — if nothing was clicked. It skips protected

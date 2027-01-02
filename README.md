@@ -59,7 +59,8 @@ calls.
 
 ## Try it
 
-You need Node.js 22 or newer and Chrome, Edge or Brave 130 or newer.
+You need Node.js 22 or newer. Use Chrome, Edge or Brave 130 or newer, or Firefox
+162 or newer.
 
 Run:
 
@@ -68,12 +69,17 @@ npm ci --ignore-scripts
 npm run build
 ```
 
-Open the browser's extensions page, turn on Developer mode, choose "Load
-unpacked" and select `dist/`.
+**Chrome, Edge or Brave:** open the browser's extensions page, turn on Developer
+mode, choose "Load unpacked" and select `dist/`.
+
+**Firefox:** open `about:debugging#/runtime/this-firefox`, choose "Load Temporary
+Add-on" and select `dist/manifest.json`. Firefox removes it when you close
+Firefox, so you have to load it again. Your saved choices can be lost then.
 
 The Platter is an early 0.4.0 release. In a test on 13 real sites with cookie
-banners, it rejected 6. The other 7 stayed open until "Unblock this page" hid
-them. Use a separate browser profile first. Firefox is not supported yet.
+banners in Chrome, it rejected 6, hid 4 after about 8 seconds and left 3 open.
+"Unblock this page" can hide those 3 too. Firefox support is new. Use a separate
+browser profile first.
 
 ## Known limits
 
@@ -88,7 +94,8 @@ them. Use a separate browser profile first. Firefox is not supported yet.
 ## For developers
 
 Run `npm run typecheck`, `npm test` and `npm run test:browser`. GitHub runs
-these checks on pushes and pull requests.
+these checks on pushes and pull requests. `npm run test:firefox` uses the Firefox
+on your computer and does not run on GitHub.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the code and safety rules. The
 script that generated `src/banner-db.js` is missing.
