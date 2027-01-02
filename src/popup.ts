@@ -626,7 +626,7 @@ const READ_REASONS = {
 };
 const GAPS_TEXT = "“[…]” marks something that we did not read, such as a form field or a picture. Look at the page for the full sentence.";
 const ABOUT_TEXT =
-  "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. Open a topic to read the sentences. Explaining a page saves and sends nothing.";
+  "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. “Not clear” means that the rules found no simple answer; it is not a warning. Open a topic to read the sentences. Explaining a page saves and sends nothing.";
 const NOT_FOUND_TEXT =
   "We could not find a sentence about these. The page may still say something, in other words or in a menu, pop-up or picture.";
 const LINKS_TEXT =
@@ -687,8 +687,8 @@ const SOUNDS: Record<Verdict, string> = {
   maybe: "sounds like maybe",
   limited: "sounds like no, but with a limit",
   no: "sounds like no",
-  partly: "partly sounds like no, look closer",
-  unclear: "look closer",
+  partly: "partly sounds like no, the rest is not clear",
+  unclear: "not clear",
 };
 
 function showTopic(topic: PolicyTopic): HTMLElement {

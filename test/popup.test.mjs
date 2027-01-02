@@ -3240,7 +3240,7 @@ test("step 6c Unblock sends one exact message and says what happened", async () 
   assert.equal(closed.unblock.disabled, true);
 });
 
-const ABOUT = "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. Open a topic to read the sentences. Explaining a page saves and sends nothing.";
+const ABOUT = "Simple rules sorted the sentences of this page. “Sounds like” is a guess about a sentence, not a fact about the company. “Not clear” means that the rules found no simple answer; it is not a warning. Open a topic to read the sentences. Explaining a page saves and sends nothing.";
 const LEGAL = "The rules can miss or misread things. This is not legal advice.";
 const NOT_FOUND = "We could not find a sentence about these. The page may still say something, in other words or in a menu, pop-up or picture.";
 const readingText = (elements) => walk(elements.reading).map((node) => node.textContent).filter(Boolean);
@@ -3258,13 +3258,13 @@ test("step 8a nothing is read before the click, then one exact message is sent",
     ABOUT,
     "In short",
     "Sounds like yes: sharing data.",
-    "Look closer: selling data.",
+    "Not clear: selling data.",
     "Data about you",
     "Sharing data: sounds like yes",
     "Other companies or people get data about you.",
     "This one sounds like yes:",
     "We share your personal data with <i>partners</i> and with the police.",
-    "Selling data: look closer",
+    "Selling data: not clear",
     "Someone pays to get data about you.",
     "This one sounds like no, but with a limit:",
     "We do not sell your personal data, and you can read more about this below.",
@@ -3413,7 +3413,7 @@ test("step 8b left-out text and a missing summary are said", async () => {
     ABOUT,
     "“[…]” marks something that we did not read, such as a form field or a picture. Look at the page for the full sentence.",
     "In short",
-    "Look closer: sharing data, selling data.",
+    "Not clear: sharing data, selling data.",
   ]);
   assert.ok(text.includes("We cannot tell what this one means:"));
 });

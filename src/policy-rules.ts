@@ -376,7 +376,7 @@ const PARTS: { title: string; topics: Topic[] }[] = [
 
 const ORDER: Sound[] = ["yes", "maybe", "limited", "no", "unclear"];
 
-// How the whole topic sounds. Any sentence that does not fit means: look closer.
+// How the whole topic sounds. Any sentence that does not fit means: not clear.
 function verdictOf(sounds: Sound[]): Verdict {
   const has = (sound: Sound) => sounds.includes(sound);
   if (has("no") && !has("yes") && !has("maybe") && !has("limited")) return has("unclear") ? "partly" : "no";

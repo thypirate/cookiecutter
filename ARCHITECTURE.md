@@ -504,7 +504,7 @@ page; separate pieces are shown apart.
 
 The topic says “no” only if every sentence with its words is a plain no.
 “Partly” means a plain no beside sentences that we cannot tell. A yes beside a
-no means “look closer”. At most three sentences are shown, or one of each sound
+no means “not clear”. At most three sentences are shown, or one of each sound
 first, and the rest are counted. Topics whose words were not found are named;
 the popup says that it could not find a sentence, not that there is none. The rules never say that a site is safe or
 recommend a choice.
