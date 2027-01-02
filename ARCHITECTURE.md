@@ -79,6 +79,9 @@ be reached. Each test starts the extension anew and fails if it did not load. Th
 popup opens in a window of its own, so the toolbar itself and private windows are
 not tested.
 
+`.github/workflows/test.yml` runs all tests on GitHub after a push and for a pull
+request. It can only read the code, has no secrets and uploads nothing.
+
 ### `src/browser.ts` — cross-browser shim
 ```js
 const api = globalThis.browser ?? globalThis.chrome;

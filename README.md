@@ -88,7 +88,8 @@ first in a separate browser profile. Firefox is not supported yet.
 
 ## For developers
 
-Run `npm run typecheck` and `npm test`.
+Run `npm run typecheck`, `npm test` and `npm run test:browser`. GitHub runs them
+after every push.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the code and its safety rules.
 The script that generated `src/banner-db.js` is missing.
